@@ -1331,6 +1331,25 @@ commit as the work itself**:
   dashboard flags steps whose state text lags the tree;
   ci_checks warns when a range bumps VERSION without
   touching PLAN.md. The adr/ question itself is dec-3.
+  MACHINERY DIRECTION RULED (owner, 2026-12-05;
+  ADR-007): the warning-based candidates above are
+  WITHDRAWN as the direction, and no kit machinery may
+  rely on the commit-title convention (titles stay, for
+  human readers — this round's own PR title uses it).
+  The freshness mechanism worth having is a more
+  reliable one, independent of commit titles, designed
+  deliberately at a later date — not now, and not by
+  accretion. The existing plan-citation reminder stays
+  advisory and unrelied-on, a candidate for removal
+  when that mechanism is designed.
+  CARRY NOTE (2026-12-05): ADR-007 and this amendment
+  were written after the owner had already applied
+  the v0.4.9 patch and were first held for the next
+  round on his direction; when the PR's CI run made
+  a follow-up patch necessary anyway (the D1 suite
+  case's ambient-env fix), he reversed that and they
+  ride the v0.4.9 PR after all, in the follow-up
+  commit.
   DEC-3 RULED (owner, 2026-12-05): backfill. ADR-001
   through ADR-006 were written in the same commit that
   removed dec-3 from the open list — two modes (ADR-001),

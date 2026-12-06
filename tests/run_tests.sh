@@ -1022,7 +1022,13 @@ open('$R7/big2.bin', 'wb').write(b'x' * (50 * 1024 * 1024))"
   expect_rc 0 "fixpass: CI run does not flag a would-be pattern hit (D1)" $?
   expect_no_grep "fixpass: no pattern failure is reported in CI (D1)" "$OUT" "matches blocked personal pattern"
   git -C "$R" reset -q --hard "$head"
-  ( REPOKIT_PATTERN_GAP_OK=1 python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..$head" </dev/null ) >"$OUT" 2>&1
+  # The GITHUB_ACTIONS scrub matters: the suite itself
+  # runs inside GitHub Actions, whose runner exports
+  # GITHUB_ACTIONS=true into every step — unscrubbed, this
+  # "local" run took the CI stand-down branch and passed
+  # (the v0.4.9 PR's tests job caught it; a local run
+  # without the ambient variable could not).
+  ( env -u GITHUB_ACTIONS REPOKIT_PATTERN_GAP_OK=1 python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..$head" </dev/null ) >"$OUT" 2>&1
   expect_rc 1 "fixpass: retired GAP_OK no longer opts out locally (D1)" $?
   expect_no_grep "fixpass: local GAP_OK run is not the CI branch (D1)" "$OUT" "local-only by design"
   # v0.4.9 secondary minor: the CI stand-down is only for a
