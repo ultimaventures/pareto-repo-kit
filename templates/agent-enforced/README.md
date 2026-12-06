@@ -137,19 +137,23 @@ of and audited the ambient state too):
 ## Residual bypasses — stated plainly
 
 - `git push --no-verify` skips any hook. Mitigations: the CI gate +
-  ruleset re-check every pull request, so relaxed-tier content
-  cannot *merge* even if pushed; and a supervisor that fingerprints
+  ruleset re-check every pull request for secrets (gitleaks), so
+  a leaked credential cannot *merge* even if pushed; pattern-tier
+  content is not re-checked in CI (v0.4.9 — the list is local-only,
+  ADR-003), so for patterns the fingerprints and the hook are the
+  whole defence; and a supervisor that fingerprints
   the agent's `.git/config` and hook files against the last accepted
   state (devbox does this) makes tampering visible rather than
   silent.
 - An agent can rewrite its own repo-local git config. Same
   mitigations: pin what you can outside its reach, fingerprint the
-  rest, and let CI be the merge-time backstop.
-- The strict tier is never checked in CI (its list must never leave
-  the host), so for strict-tier content the local stack above is
-  the whole defence. That is the deliberate trade: the strict list
-  exists for identifiers that must not be *transmitted* anywhere,
-  and the enforced local hook is what guards them.
+  rest, and let CI be the merge-time backstop for secrets.
+- Neither pattern tier is checked in CI (v0.4.9): both lists stay
+  on the host, so for pattern content the local stack above is
+  the whole defence. The strict tier goes further — its list must
+  never be *transmitted* anywhere, which is what it exists for:
+  identifiers too sensitive for any second home, guarded by the
+  enforced local hook alone.
 - Out of scope by design: an agent running in the user's own
   terminal, logged in as the user. It shares the user's authority,
   so no hook arrangement enforces against it — that setup runs in
@@ -162,7 +166,7 @@ makes casual circumvention fail closed rather than slip through —
 an environment that simply lacks the service coordinates no longer
 waves pushes through (that was true until v0.4.2, and the claim is
 scoped to the assembled stack, not to any single piece).
-Deliberate circumvention it makes loud, via the fingerprints and
-the CI backstop. If your threat model needs more than that, the
+Deliberate circumvention it makes loud, via the fingerprints and,
+for secrets, the CI gate. If your threat model needs more than that, the
 agent should not hold push credentials at all — give it a
 read/write working tree and let the supervisor push.

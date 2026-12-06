@@ -25,21 +25,21 @@ inside this checkout) or, for CI, one workflow line:
 | Turn **agent mode** on/off for this tooling checkout (or report which mode it's in) — the mode for a containerized agent with its own identity; supervisors run this, agents never do | `repo-kit enforce [on\|off]` |
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
 | Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (memory: `--history`, `--rollback N`, `--reset`; custom start: `--base REF`) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.8` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9` |
 
 ## The pieces
 
 | Piece | What it is | How a project gets it |
 |---|---|---|
 | **Dashboard** | `tools/render_dashboard.py` — builds a status page (index.html + STATE.md) from the project's commit log, `adr/`, `PLAN.md` and `project.public.yaml`. Nothing else is read. | CI: the reusable workflow renders and publishes to GitHub Pages |
-| **Gate checks** | `tools/ci_checks.py` + gitleaks — hard-fail on secrets and blocked personal patterns in messages/diffs; warn-only on commit format and uncited plan steps | CI: the reusable workflow; locally: the pre-push dispatcher runs the same script |
+| **Gate checks** | `tools/ci_checks.py` + gitleaks — hard-fail on secrets and blocked personal patterns in messages/diffs; warn-only on commit format and uncited plan steps | Locally: the pre-push dispatcher runs the full script. CI: the reusable workflow — gitleaks plus the warnings tier; the pattern tier is local-only (see *The one hard rule*) |
 | **Plan & ADR formats** | `PLAN.md` (steps with stable IDs + checkboxes) and `adr/ADR-NNN.json` records | Copied into the project once by `repo-kit init`; then they belong to the project |
 | **Hooks** | `hooks/pre-push` — a dispatcher that runs every executable in `tools/checks/`; adding a tool to the toolkit = adding one script there | `repo-kit hooks` (also part of `init`) |
 
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.8`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target
@@ -71,15 +71,26 @@ inside this checkout) or, for CI, one workflow line:
   through the `gh` CLI: squash-only merges, auto-delete head branches,
   secret scanning + push protection, Dependabot, CodeQL default setup,
   private vulnerability reporting, Actions hardening, the
-  `default-branch` ruleset from `templates/rulesets/`, and the
-  `GATE_PATTERNS` secret (uploaded from your `patterns-relaxed.txt`;
-  if you don't have one yet, provision offers to run `repo-kit setup`
-  first), and — when the repo contains a dashboard workflow — the
-  GitHub Pages source set to GitHub Actions. Two ruleset
+  `default-branch` ruleset from `templates/rulesets/`, and — when
+  the repo contains a dashboard workflow — the
+  GitHub Pages source set to GitHub Actions. Provision sets no
+  repository secrets: the pattern list is local-only (below), so
+  there is nothing to upload. Two ruleset
   variants: **A** (solo repo — required approvals 0) and **B** (an
   agent or outside developer holds a write token — 1 approval + Code
   Owner review; pass `--bypass-user-id` with your numeric GitHub user
-  id to sit on the bypass list in pull-request mode). It is
+  id to sit on the bypass list in pull-request mode). **Choosing:**
+  variant A is for solo, **human-only** repos — it is *not* for
+  agentic development: it requires zero approvals, so any account
+  with write access, including an agent or bot, can merge a pull
+  request with no human review once the checks pass. If an agent or
+  bot will ever hold a write token on the repo, choose B. And under
+  **either** variant: never give an agent a login that acts as you
+  (your personal access token or session). That credential carries
+  your admin rights — an agent holding it can rewrite these branch
+  rules themselves, including adding itself to the bypass list, at
+  which point no variant protects you. Agents get their own account
+  or a GitHub App, never with the Administration permission. It is
   idempotent — an existing ruleset of the same name is updated in
   place — so re-running it doubles as an audit. `--dry-run` prints
   every command and payload and executes nothing.
@@ -204,16 +215,27 @@ consumes them. To make yours:
    updating the tooling (`git pull`) can never overwrite it. The local
    checks find it automatically at that location; `GATE_PATTERNS_FILE`
    can point elsewhere if you prefer.
-3. For CI, **`repo-kit provision` uploads the file as the
-   `GATE_PATTERNS` secret** in each project repo (offering to run
-   setup first if you don't have the file yet). Same list, second
-   home — the secret is the CI mirror, the local file is the original.
+3. There is no step 3. The list has exactly **one home — this
+   machine**. The pattern check runs at pre-push time and **never
+   in CI** (v0.4.9): a list uploaded to CI as a secret would sit
+   in the environment of whatever code a pull request brings
+   with it, and a pattern hit that has already been pushed is
+   already published — the only scan that can prevent
+   publication is the one before the push. CI's hard tier is
+   gitleaks over the full history. The one gap that leaves is
+   content that reached the remote without passing your hook
+   (a web-UI edit, an unhooked machine, a `--no-verify` push):
+   before you flip a repo from private to public — or publish
+   it for the first time — run the pattern check over the
+   **whole history** locally (the same `ci_checks.py` the hook
+   runs, over the empty-tree..HEAD range), while a hit can
+   still be rewritten away.
 4. Optional: a **`patterns-strict.txt`** beside it — a stricter list
    you keep by hand, holding only the *extra* patterns. Local checks
    load both files and union them, so the strict file never replaces
    the relaxed one and the two can't drift apart when you edit one.
-   It never leaves your machine: provision only ever uploads the
-   relaxed list.
+   It never leaves your machine — and neither does the relaxed
+   list.
 
 **False positives: what the check reports, and the ladder.** The
 check's output never shows the pattern text or the matched content,
@@ -225,44 +247,36 @@ location is the commit (for a message match) or the file and line
 within the diff — locations come from the diff itself, which anyone
 who can see the pull request can already see. When a match is
 genuinely harmless — sample data, a third party's public address —
-the resolution depends on where it failed:
+there are two resolutions:
 
-- **Locally, strict-list matches** (your local-only list, which CI
-  never sees): the owner runs **`repo-kit override`** in the repo,
-  from an interactive terminal. It shows the matches grouped per
-  pattern with counts — the first five per pattern, with an offer,
-  right there in the flow, to expand any pattern's full list
-  before you decide (`repo-kit override --all` prints the matches
-  unprompted, up to 200 per pattern); the only place matches are
-  ever shown. Approving
+- **A false positive**: the owner runs **`repo-kit override`** in
+  the repo, from an interactive terminal. It shows the matches
+  grouped per pattern with counts — the first five per pattern,
+  with an offer, right there in the flow, to expand any pattern's
+  full list before you decide (`repo-kit override --all` prints
+  the matches unprompted, up to 200 per pattern); the only place
+  matches are ever shown. Approving
   grants a one-push allowance scoped to exactly the patterns
   approved and bound to the exact commit set you were shown,
   expiring in 10 minutes and consumed at the moment the pattern
   tier applies it — a different commit set under the same tip
-  does not spend it. That clears a strict false positive end to end. The
+  does not spend it. That clears the false positive end to end:
+  the pattern tier runs only locally (v0.4.9), so nothing in CI
+  re-checks patterns after the push. The
   interactive-terminal requirement is a **speed bump, not a security
   boundary**: it keeps agents and scripts from granting an override
   in the normal course of things, but anything running as you with
   write access to a repo's `.git` could forge the allowance or
-  bypass the local hooks entirely. The hard gate is CI. There is
+  bypass the local hooks entirely. There is
   no log file of matches for anyone to go read — the command
   re-derives them on the spot, on the owner's machine.
-- **Anywhere, content that shouldn't be there**: fix the content at
-  the reported location and re-push. This is the normal path, and
-  the local pre-push hook usually catches it before CI ever runs.
-- **In CI, relaxed-list matches**: a local override does *not*
-  apply — CI checkouts carry no allowance. Narrow the pattern in
-  `patterns-relaxed.txt`, re-run `repo-kit provision` to update the
-  `GATE_PATTERNS` secret, and re-run the check; or, on a
-  **variant-B** ruleset, the repo owner can bypass-merge the pull
-  request. (Variant A has no bypass actor on purpose: it is the
-  variant where agents authenticate as the owner, so a bypass would
-  be agent-reachable and would defeat the gate. Its remaining
-  escape is a deliberate ruleset edit by the owner.)
+- **Content that shouldn't be there**: fix the content at
+  the reported location and re-push. This is the normal path.
 
 Never put a pattern list inside a *project* repo, even ignored: the
 list is a map of what you want hidden, and project repos are the things
-being published. If a check ever reports "pattern tier skipped", the
+being published. If a local run ever reports a coverage gap for
+the pattern tier, the
 list wasn't found — the check prints how many patterns it loaded when
 it works, so a silent no-op can't masquerade as a pass. In **agent
 mode** (`repo-kit enforce on` — see "Two modes" above), "no pattern
@@ -398,8 +412,11 @@ Ready-made pieces live in `templates/agent-enforced/` (a compose
 snippet, a gitconfig snippet, and a supervisor checklist with the
 residual bypasses stated plainly — `--no-verify` and config
 tampering exist; the backstops are tamper-evidence/fingerprinting
-and the CI gate, which re-checks every pull request so
-relaxed-tier content cannot merge even if pushed). This is the
+and the CI gate, which re-checks every pull request for
+secrets (gitleaks). Pattern-tier content is NOT re-checked
+in CI — since v0.4.9 the local hook is the only pattern
+control (ADR-003), which is what makes the fingerprinting
+load-bearing). This is the
 shape devbox uses in production.
 
 Scope, stated plainly: agent mode is for a **containerized agent
@@ -413,17 +430,16 @@ One personal-mode exception to "the gate only advises": a
 **coverage gap** — a check that cannot run at all. No pattern
 list, no gitleaks or shellcheck binary. A warning line scrolls
 past and the gap ships, so the check stops and asks on the
-terminal; with no terminal (CI, GUI clients) it fails closed
+terminal; with no terminal (GUI clients) it fails closed
 and the message names the next steps — install the tool,
 create the list, disable that check for this repo
 (`repo-kit checks --off …`), or proceed once, explicitly, with
 `REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …`. Advisory warnings
-(commit format, plan reminders) still never block. In CI the
-same failure lands in the log; a same-repo run with an empty
-pattern secret is fixed by `repo-kit provision`, while fork
-and Dependabot pull requests — which cannot read the secret
-at all — stay warning-only by the owner's ruling, via the
-workflow's dedicated opt-out.
+(commit format, plan reminders) still never block. In CI
+there are no coverage gaps of this kind: the checks that run
+there (gitleaks, workflow lint, format warnings) need no
+local state, and the pattern tier — the one check that needs
+a local list — does not run in CI at all (v0.4.9).
 
 Content a scanner cannot *see* is not a gap any more: the
 gate's scanners are attribute-immune. The pattern tier

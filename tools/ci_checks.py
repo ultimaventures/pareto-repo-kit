@@ -4,8 +4,14 @@
 HARD FAILURES (exit 1) — only for what cannot be undone once public:
   * a blocked personal pattern (from the gate pattern list) appearing in a
     commit message or in a changed file. The pattern list itself is NEVER
-    in this repo: CI injects it from a repository secret, local runs point
-    GATE_PATTERNS_FILE at a local copy.
+    in this repo and never runs in CI (v0.4.9, owner ruling D1 on the
+    primary review): the pattern tier is LOCAL-ONLY — local runs point
+    GATE_PATTERNS_FILE at a local copy — because a list provisioned into
+    CI as a secret runs alongside contributor-controlled code, and a
+    pattern hit that has already been pushed is already published; the
+    only scan that can prevent publication is the one before the push.
+    CI's hard tier is gitleaks over the full history; in CI this script
+    contributes its warnings tier only.
 
 WARNINGS (never fail) — for habits that keep the project readable:
   * a commit subject that doesn't follow the conventional format
@@ -28,7 +34,9 @@ coverage_gap.coverage_gap_ok): an enforced gate that checks nothing has not
 passed, and a personal gate that checks nothing must not pass
 silently either (secrets scanning is gitleaks' job in the same
 workflow; this tier covers personal patterns in messages and
-diffs).
+diffs). In CI the same absence is neither: the tier is
+local-only by design (v0.4.9) and stands down with a plain
+statement — CI's checks are gitleaks plus the warnings tier.
 
 TWO MODES (v0.4.3): personal mode is the default — the gate is the
 user's own guardrail and its configuration may come from the user's
@@ -58,12 +66,11 @@ honoured at all: the allowance file lives in the agent-writable
 are the supervisor's, not the repo's (round 4 disposition).
 This script honours a valid allowance by skipping ONLY those
 patterns for that one run, prints that it did so, and consumes the
-allowance at the moment the pattern tier applies it. CI checkouts
-have no allowance file, so CI is never affected — a relaxed-list
-false positive that reaches CI is resolved
-by fixing the content, narrowing the pattern (and re-provisioning
-the secret), or an owner bypass merge where the ruleset provides
-one (variant B); see the README's false-positive ladder.
+allowance at the moment the pattern tier applies it. CI never
+runs the pattern tier (v0.4.9), so an override clears a match end
+to end — nothing re-checks patterns after the push. For a
+recurring false positive, narrow the pattern instead; see the
+README's false-positive ladder.
 
 REPORTING: this script NEVER prints pattern text or matched content.
 A match is reported as tier + pattern number (the pattern's position
@@ -109,8 +116,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from coverage_gap import coverage_gap_ok  # noqa: E402
 from render_dashboard import SUBJECT_RX, parse_plan  # noqa: E402
 from gate_common import (  # noqa: E402
-    EMPTY_TREE, GitFailure, discover_pattern_files, git,
-    load_patterns, parse_enforced_env)
+    EMPTY_TREES, GitFailure, discover_pattern_files,
+    git, load_patterns, parse_enforced_env)
 from gate_common import (  # noqa: E402
     effective_range as _effective_range,
     range_commits as _range_commits,
@@ -118,6 +125,13 @@ from gate_common import (  # noqa: E402
     tier_for_path as _tier_for_path)
 
 STEP_CITE_RX = re.compile(r"\((ns-\d+|dec-\d+)\)")
+# GitHub's synthetic merge commit for a pull request ("Merge
+# <sha> into <sha>") heads every PR range in CI; its subject is
+# the platform's, not the author's, so the format warning skips
+# it (primary review item 6). A human-written "Merge branch …"
+# subject is NOT matched and still warns.
+SYNTHETIC_MERGE_RX = re.compile(
+    r"^Merge [0-9a-f]{40,64} into [0-9a-f]{40,64}$")
 
 def _tooling_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -923,6 +937,44 @@ def pattern_service_scan(repo, commits, material, url, token):
         return ("fail", [str(c) for c in cats], None)
     return ("unavailable", [], None)
 
+CODEOWNERS_PATHS = ("CODEOWNERS", ".github/CODEOWNERS",
+                    "docs/CODEOWNERS")
+
+
+def codeowners_paths_touched(repo, shas):
+    """The CODEOWNERS locations that SHAS create, edit, rename
+    or delete (v0.4.9, owner-ruled). GitHub reads code
+    ownership from exactly these three paths. The warning
+    this feeds is advisory — editing the file is legitimate
+    owner work — but a change here decides whose approval
+    every future pull request needs, so it must never be
+    approved on autopilot: no agent or bot account should
+    be added as an owner, and no owner silently removed
+    (a deletion disarms the code-owner requirement
+    entirely). Deletions count, which is why this walks
+    name-status records rather than commit_blobs (deleted
+    names have no blob and are absent there)."""
+    touched = []
+    for sha in shas:
+        raw = git(repo, "diff-tree", "--root", "-m", "-r",
+                  "--first-parent", "-z", "--name-status",
+                  "--no-commit-id", sha, check=False)
+        fields = raw.split("\0")
+        i = 0
+        while i < len(fields):
+            status = fields[i]
+            i += 1
+            if not status or status[0] not in "AMDTRCU":
+                continue
+            n = 2 if status[0] in "RC" else 1
+            for path in fields[i:i + n]:
+                if path in CODEOWNERS_PATHS \
+                        and path not in touched:
+                    touched.append(path)
+            i += n
+    return touched
+
+
 def main(argv=None):
     try:
         return _run(argv)
@@ -979,7 +1031,7 @@ def _run(argv=None):
     # log side is the range's own head (the whole history up to it),
     # never a substituted HEAD.
     log_range = scan_range.partition("..")[2] \
-        if scan_range.startswith(EMPTY_TREE) else scan_range
+        if scan_range.startswith(EMPTY_TREES) else scan_range
     # The range may be a rev-list expression with spaces (the
     # multi-boundary form); it is dispatcher-generated (SHAs and
     # fixed keywords only), so word-splitting it into argv is safe
@@ -1002,6 +1054,21 @@ def _run(argv=None):
     if not commits:
         print("ci_checks: no commits in range — nothing to check")
         return 0
+
+    # CODEOWNERS warning (v0.4.9, owner-ruled): advisory,
+    # never a failure — printed before every tier so it
+    # lands at the top of the report, in CI and locally.
+    co_touched = codeowners_paths_touched(
+        repo, [sha for sha, _s, _b in commits])
+    if co_touched:
+        print("ci_checks: WARNING — this change edits "
+              + ", ".join(co_touched)
+              + ": code-owner review is evaluated against "
+              "the version on the base branch, so this pull "
+              "request still needs the current owner's "
+              "approval — check that no agent or bot account "
+              "is being added as an owner, and that no owner "
+              "is being removed.")
 
     # The chunk build serves the pattern route in effect. The
     # SERVICE route needs every commit's chunks at once (one
@@ -1207,52 +1274,38 @@ def _run(argv=None):
                             "in the same branch does not help: "
                             "every commit is published.")
         if failures > tier_before:
-            tiers = {p["tier"] for p in matched}
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(
-                    "ci_checks: FALSE POSITIVE? This run is CI, "
-                    "where local overrides do not apply. The ladder: "
+                    "ci_checks: FALSE POSITIVE? This run is CI "
+                    "with a list the operator wired in by hand "
+                    "(the kit's own workflows never run this "
+                    "tier in CI — v0.4.9), where local overrides "
+                    "do not apply. The ladder: "
                     "(1) fix the content at the location above; "
                     "(2) if the pattern itself is too broad, narrow "
-                    "it in patterns-relaxed.txt and re-run "
-                    "`repo-kit provision` to update the GATE_PATTERNS "
-                    "secret, then re-run this check; (3) on a "
+                    "it in the list this run loaded, then re-run "
+                    "this check; (3) on a "
                     "variant-B ruleset the repo owner can bypass-"
                     "merge the pull request. Pattern numbers count "
-                    "the pattern lines of patterns-relaxed.txt, in "
+                    "the pattern lines of the loaded list, in "
                     "order — the owner can map them locally.")
-            elif tiers == {"strict"}:
-                print(
-                    "ci_checks: FALSE POSITIVE? These matches are "
-                    "against your local-only strict list, which CI "
-                    "never sees — an owner override clears them end "
-                    "to end. Run `repo-kit override` in this repo "
-                    "from an interactive terminal: it shows the "
-                    "exact matches (never printed here, so this "
-                    "output stays safe to relay) and can grant a "
-                    "one-push allowance scoped to exactly the "
-                    "patterns and commits you approve — 10 "
-                    "minutes, bound to that commit set, consumed "
-                    "when the tier applies it. "
-                    "The interactive-terminal requirement is a "
-                    "speed bump, not a security boundary. For a "
-                    "recurring false positive, narrow the pattern "
-                    "instead.")
             else:
                 print(
                     "ci_checks: FALSE POSITIVE? Run `repo-kit "
                     "override` in this repo from an interactive "
-                    "terminal to see the exact matches (never "
+                    "terminal: it shows the exact matches (never "
                     "printed here, so this output stays safe to "
-                    "relay). Note the ladder: an override only "
-                    "clears a match locally — a relaxed-list match "
-                    "will still fail in CI. For a relaxed false "
-                    "positive that must merge, narrow the pattern "
-                    "in patterns-relaxed.txt and re-run `repo-kit "
-                    "provision` to update the CI secret, or (on a "
-                    "variant-B ruleset) the owner can bypass-merge. "
-                    "Strict-list matches never reach CI and an "
-                    "override clears those end to end.")
+                    "relay) and can grant a one-push allowance "
+                    "scoped to exactly the patterns and commits "
+                    "you approve — 10 minutes, bound to that "
+                    "commit set, consumed when the tier applies "
+                    "it. An override clears a match end to end: "
+                    "CI does not run the pattern tier (v0.4.9), "
+                    "so nothing re-checks it after the push. "
+                    "The interactive-terminal requirement is a "
+                    "speed bump, not a security boundary. For a "
+                    "recurring false positive, narrow the pattern "
+                    "instead.")
     elif not service_handled and not pat_errors:
         if pats and not active:
             print("ci_checks: every loaded pattern was covered by "
@@ -1281,22 +1334,30 @@ def _run(argv=None):
                     "hooks/enforced.env) or the list; a personal "
                     "install turns agent mode off with "
                     "`repo-kit enforce off`.")
-            elif (os.environ.get("REPOKIT_PATTERN_GAP_OK")
-                    == "1"
-                    and os.environ.get("GITHUB_ACTIONS")
-                    == "true"):
-                # The workflow's fork/Dependabot branch
-                # (round 6 item 1): the secret is unavailable
-                # to those runs BY PLATFORM DESIGN, and the
-                # owner ruled warning-only for them (round 3
-                # item 6c) — the workflow prints the warning;
-                # this dedicated opt-out, honored only in CI
-                # and only for this branch of the decision,
-                # keeps the tier's absence from failing the
-                # run. It does not extend to any other gap.
-                print("ci_checks: pattern list unavailable "
-                      "to this run (fork/Dependabot opt-out) "
-                      "— personal-pattern tier skipped")
+            elif os.environ.get("GITHUB_ACTIONS") == "true" \
+                    and args.patterns is None \
+                    and not os.environ.get("GATE_PATTERNS_FILE"):
+                # CI (v0.4.9, owner ruling D1): the pattern
+                # tier is LOCAL-ONLY by design and never runs
+                # in CI — no list is provisioned there as a
+                # secret any more (a secret in CI runs
+                # alongside contributor-controlled code, and
+                # a hit that has been pushed is already
+                # published; the pre-push scan is the
+                # control). A designed absence, not a
+                # coverage gap: the warnings tier still runs
+                # below, and gitleaks is CI's hard tier. An
+                # operator who hand-wires a list file into
+                # their own workflow still gets the tier —
+                # this branch fires only when no list was
+                # loaded AND none was requested: a named-but-
+                # missing list (--patterns or GATE_PATTERNS_FILE
+                # pointing at a misspelled path) is a
+                # configuration error, not a designed absence,
+                # and falls through to the coverage-gap path
+                # below (secondary review of v0.4.9).
+                print("ci_checks: personal-pattern tier is "
+                      "local-only by design — not run in CI")
             else:
                 # Personal mode (round 6): a skipped tier is a
                 # coverage gap, and a printed notice ships it
@@ -1310,9 +1371,7 @@ def _run(argv=None):
                         "To fix: create patterns-relaxed.txt "
                         f"at the tooling checkout root "
                         f"({_tooling_root()}), or set "
-                        "GATE_PATTERNS_FILE to a list (in CI, "
-                        "set the GATE_PATTERNS secret — "
-                        "`repo-kit provision` does this). To "
+                        "GATE_PATTERNS_FILE to a list. To "
                         "skip the pattern check permanently "
                         "for THIS repo: repo-kit checks --off "
                         "patterns. To proceed despite the gap "
@@ -1362,6 +1421,8 @@ def _run(argv=None):
         cited = any(STEP_CITE_RX.search(s + b) for _, s, b in commits)
         plan_changed = "PLAN.md" in _changed_files(repo, commits)
         for sha, subject, _ in commits:
+            if SYNTHETIC_MERGE_RX.match(subject):
+                continue
             if not SUBJECT_RX.match(subject):
                 annotate(
                     "warning",

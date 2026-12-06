@@ -18,6 +18,6 @@ jobs:
     # releases — a stale pin silently runs old gate code (this
     # template sat at v0.1.0 through three releases; found in the
     # v0.4.2 reviewer round, item 4).
-    uses: ultimaventures/pareto-repo-kit/.github/workflows/gate.yml@v0.4.8
-    secrets:
-      GATE_PATTERNS: ${{ secrets.GATE_PATTERNS }}
+    uses: ultimaventures/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9
+    # No secrets: the gate takes none (v0.4.9 — the pattern
+    # tier is local-only and never runs in CI).

@@ -9,9 +9,9 @@
 #      the tooling checkout — BOTH are loaded and their patterns
 #      unioned (strict is the relaxed list's additions, never a
 #      replacement, so the two files cannot drift apart). The
-#      relaxed list is the one `repo-kit setup` builds and the only
-#      one CI ever receives (as the GATE_PATTERNS secret); the
-#      strict list never leaves this machine.
+#      relaxed list is the one `repo-kit setup` builds; BOTH
+#      lists are local-only and never leave this machine
+#      (v0.4.9: the pattern tier does not run in CI).
 # Discovery itself is gate_common's one rule (tools/gate_common.py);
 # this script only asks it, so the shell carries no second
 # implementation of the rule.

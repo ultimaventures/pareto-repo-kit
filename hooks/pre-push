@@ -232,7 +232,13 @@ check_disabled() {
 # branches, other remotes, tags, and a repo's first push, where
 # the fallback scanned only the tip commit).
 REMOTE_NAME="${1:-}"
-EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+# The empty tree, derived in THIS repo's object format
+# (v0.4.9, state-review item E): the SHA-1 literal does not
+# resolve on a SHA-256 repo, and a first-push range built
+# from it scanned nothing. The literal remains only as the
+# fallback if git cannot answer; check_pins pins it against
+# gate_common's EMPTY_TREE.
+EMPTY_TREE=$(git hash-object -t tree /dev/null 2>/dev/null || echo 4b825dc642cb6eb9a060e54bf8d69288fbee4904)
 # Ranges live in a newline-delimited shell VARIABLE: not a
 # space-joined string (a multi-boundary range is a rev-list
 # EXPRESSION with spaces — "<tip> --not <b1> <b2>" — which
@@ -361,6 +367,11 @@ if [ "$AGENT_MODE" -ne 1 ]; then
   if [ -n "$REPOKIT_GAP_STATE" ]; then
     export REPOKIT_GAP_STATE
     trap 'rm -f "$REPOKIT_GAP_STATE"' EXIT
+    # The EXIT trap does not fire when a signal kills the
+    # shell (reproduced in dash; primary review item 8): a
+    # Ctrl-C mid-push orphaned the state file. Route signals
+    # through exit so the EXIT trap cleans up.
+    trap 'exit 130' INT TERM HUP
   fi
   if [ "${REPOKIT_ALLOW_COVERAGE_GAPS:-}" = "1" ]; then
     echo "repo-tooling: NOTE — REPOKIT_ALLOW_COVERAGE_GAPS is set:" >&2

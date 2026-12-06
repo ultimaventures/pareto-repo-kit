@@ -85,6 +85,22 @@ EMPTY_TREE_SHA256 = \
     "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
 EMPTY_TREE_SENTINELS = (EMPTY_TREE, EMPTY_TREE_SHA256,
                         "0" * 40, "0" * 64)
+EMPTY_TREES = (EMPTY_TREE, EMPTY_TREE_SHA256)
+
+
+def empty_tree(repo):
+    """The empty-tree id in REPO's own object format (v0.4.9,
+    state-review item E). Recognition of both forms (above)
+    has existed since v0.4.8, but emission was SHA-1-only:
+    on a SHA-256 repo the emitted id does not resolve, so a
+    first-push range was garbage for every consumer — and
+    the gitleaks leg, which scans the range verbatim,
+    scanned nothing. Probed per repo via the object
+    format; anything unrecognised falls back to the SHA-1
+    form, the historical default."""
+    fmt = git(repo, "rev-parse", "--show-object-format",
+              check=False).strip()
+    return EMPTY_TREE_SHA256 if fmt == "sha256" else EMPTY_TREE
 
 
 class GitFailure(Exception):
@@ -236,14 +252,29 @@ def effective_range(repo, range_):
     right = right or "HEAD"
     # Both empty-tree ids and both zero lengths are sentinels
     # (v0.4.8 fix pass, secondary review item 11). The returned
-    # form keeps the existing SHA-1 EMPTY_TREE constant so
-    # downstream consumers keep working: range_commits reduces
-    # an empty-tree range to its head by testing the RETURNED
-    # form for startswith(EMPTY_TREE), which still triggers.
+    # form is the REPO's own empty tree (v0.4.9, item E — it
+    # was always the SHA-1 form, which does not resolve on a
+    # SHA-256 repo); consumers reduce an empty-tree range to
+    # its head by testing the RETURNED form against
+    # EMPTY_TREES (both forms), which still triggers.
     if left in EMPTY_TREE_SENTINELS:
-        return f"{EMPTY_TREE}..{right}"
-    if left and git(repo, "rev-parse", "--verify", "-q",
-                    left + "^{commit}").strip():
+        return f"{empty_tree(repo)}..{right}"
+    # The base probe captures stderr (primary review item 10):
+    # the git() helper discards it, so a refusal that is not a
+    # missing revision at all — "dubious ownership", a corrupt
+    # object store — was misreported as "base does not
+    # resolve", sending the reader to fetch history that was
+    # never missing.
+    try:
+        probe = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify",
+             left + "^{commit}"], capture_output=True, text=True,
+            timeout=120)
+    except subprocess.TimeoutExpired:
+        raise GitFailure(
+            f"range {range_!r}: probing the base {left!r} timed "
+            "out after 120s — failing closed rather than hanging")
+    if left and probe.stdout.strip():
         if not git(repo, "rev-parse", "--verify", "-q",
                    right + "^{commit}").strip():
             raise GitFailure(
@@ -257,10 +288,12 @@ def effective_range(repo, range_):
            right + "^{commit}").strip() and not git(
             repo, "rev-parse", "--verify", "-q",
             right + "^{commit}^").strip():
-        return f"{EMPTY_TREE}..{right}"
+        return f"{empty_tree(repo)}..{right}"
+    reason = probe.stderr.strip()[:300] or "no reason given"
     raise GitFailure(
         f"range {range_!r}: the base {left!r} does not resolve "
-        "to a commit in this repo and the head is not a root "
+        f"to a commit in this repo (git said: {reason}) and "
+        "the head is not a root "
         "commit — failing closed rather than silently widening "
         "the scan to all of history (the pre-v0.4.8 behaviour). "
         "Fetch the missing history or fix the range.")
@@ -273,7 +306,7 @@ def range_commits(repo, range_):
     git log)."""
     effective = effective_range(repo, range_)
     log_range = effective.partition("..")[2] \
-        if effective.startswith(EMPTY_TREE) else effective
+        if effective.startswith(EMPTY_TREES) else effective
     out = git(repo, "log", *shlex.split(log_range),
               "--format=%H", "--reverse", check=True)
     return [line.strip() for line in out.splitlines()
