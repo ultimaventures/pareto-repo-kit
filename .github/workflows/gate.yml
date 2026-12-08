@@ -1,15 +1,16 @@
 name: Gate (reusable)
 
 # Reusable workflow: the two-tier pre-public gate for the CALLER repo.
-#   HARD: gitleaks secret scan (full history, redacted) + personal-pattern
-#         scan of commit messages/diffs (tools/ci_checks.py). The pattern
-#         list comes from the caller's GATE_PATTERNS repository secret and
-#         is never stored in any repo.
-#   SOFT: commit-format / plan-step reminders (warnings, never fail).
+#   HARD: gitleaks secret scan (full history, redacted).
+#   SOFT: commit-format / plan-step reminders (tools/ci_checks.py;
+#         warnings, never fail).
+# The personal-pattern tier is LOCAL-ONLY (v0.4.9): it runs at
+# pre-push time, before anything is published, and never in CI —
+# no pattern list is provisioned here as a secret, so no secret
+# runs alongside contributor-controlled code, and callers pass no
+# secrets at all (see templates/workflows/gate.yml).
 # Project test suites are NOT part of this workflow — they belong to the
 # caller repo's own workflow.
-# The caller must pass the secret: `secrets: inherit` or GATE_PATTERNS
-# explicitly (see templates/workflows/gate.yml).
 
 on:
   workflow_call:
@@ -23,10 +24,7 @@ on:
         # gate code (this sat at v0.1.0 through three releases —
         # v0.4.2, reviewer round 2 item 4). Callers should pin
         # explicitly; bump this default with each release.
-        default: "v0.4.8"
-    secrets:
-      GATE_PATTERNS:
-        required: false
+        default: "v0.4.9"
 
 permissions:
   contents: read
@@ -34,14 +32,17 @@ permissions:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    # The default is 360 minutes; the observed jobs finish in a
+    # few (primary review item 3).
+    timeout-minutes: 15
     steps:
       - name: Checkout caller repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Checkout tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ inputs.tooling_repo }}
           ref: ${{ inputs.tooling_ref }}
@@ -122,25 +123,19 @@ jobs:
           else
             echo "no .github/workflows — workflow lint skipped"
           fi
-      - name: Personal-pattern + format checks
+      - name: Format checks
         # Event values arrive via env, never ${{ }} expansion inside the
         # run block: a PR author controls the base branch name, and inline
         # expansion would let shell metacharacters in it inject commands
         # (zizmor template-injection, found on the first live run).
+        # ci_checks also owns the pattern tier, which stands down
+        # here by design (v0.4.9: local-only) — this step contributes
+        # the warnings tier (subjects + plan citations).
         env:
-          GATE_PATTERNS: ${{ secrets.GATE_PATTERNS }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           EVENT_BEFORE: ${{ github.event.before }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
-          IS_DEPENDABOT: ${{ github.actor == 'dependabot[bot]' }}
         run: |
-          # The pattern-source decision (secret present / fork or
-          # Dependabot PR / lapsed provisioning) lives in ONE
-          # helper, sourced so its exports land in this shell --
-          # self-gate's this-prs-gate sources the same file from
-          # the PR checkout (v0.4.8 fix pass, item 5 / choice A).
-          . .repo-tooling/tools/ci_pattern_setup.sh
           if [ "$EVENT_NAME" = "pull_request" ]; then
             RANGE="origin/${BASE_REF}..HEAD"
           elif [ -n "$EVENT_BEFORE" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
@@ -160,6 +155,6 @@ jobs:
             EMPTY_TREE=$(git hash-object -t tree /dev/null)
             RANGE="$EMPTY_TREE..HEAD"
           fi
-          # Exits 1 only on hard pattern failures; format/plan items are
-          # warnings and never fail the job.
+          # Format/plan items are warnings and never fail the job;
+          # the pattern tier does not run in CI (see above).
           python3 .repo-tooling/tools/ci_checks.py --repo . --range "$RANGE"

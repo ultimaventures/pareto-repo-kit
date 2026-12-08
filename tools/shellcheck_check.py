@@ -21,6 +21,16 @@ Modes:
            path; exit 1 on any lint failure, 2 when the range
            cannot be read or a shell-extension blob is over
            check_blobs' extraction limit (item 19 below).
+
+Severity: shellcheck runs at -S warning — errors and warnings
+fail the check; info/style findings are not reported. The
+threshold is EXPLICIT (primary review item 5): without the
+flag, shellcheck's default is style, so a consumer repo would
+fail the gate on purely stylistic findings under a threshold
+its author never chose. The extracted copies are also linted
+out of tree, so a .shellcheckrc beside the original file is
+not consulted — the threshold is the kit's stated choice, not
+the repo's ambient config.
 """
 
 import argparse
@@ -53,11 +63,37 @@ def _is_shell(entry, first_line):
     return bool(first_line and SHEBANG_RX.match(first_line))
 
 
-def _shell_entries(repo, range_expr, tmp):
-    manifest = check_blobs.extract(repo, range_expr, tmp)
+def _first_line(repo, blob):
+    """The blob's first line, read WITHOUT extracting the
+    blob: a bounded stream read (item 4) — the shebang test
+    needs at most a line, never the whole file."""
+    proc = subprocess.Popen(
+        ["git", "-C", repo, "cat-file", "blob", blob],
+        stdout=subprocess.PIPE)
+    try:
+        return proc.stdout.readline(4096)
+    finally:
+        proc.stdout.close()
+        proc.kill()
+        proc.wait()
+
+
+def _pick_shell(repo, range_expr):
+    """The range's shell entries (range_blobs dicts), decided
+    BEFORE anything is extracted (v0.4.9, primary review
+    item 4): the extension settles most paths, a bounded
+    first-line read settles the shebang cases, and only the
+    picked entries are extracted afterwards — the pre-fix
+    driver extracted every blob in the range, and the check
+    script ran it twice (once to count, once to lint), so a
+    shell-heavy range was written to disk ~3 times."""
+    entries = check_blobs.range_blobs(repo, range_expr)
+    sizes = check_blobs.blob_sizes(
+        repo, [e["blob"] for e in entries])
     picked = []
-    for entry in manifest:
-        if entry["file"] is None:
+    for entry in entries:
+        ext = os.path.splitext(entry["path"])[1].lower()
+        if sizes[entry["blob"]] > check_blobs.EXTRACT_LIMIT:
             # v0.4.8 fix pass, secondary review item 19:
             # shellness-by-extension needs only the path, so
             # an over-limit entry with a shell extension is a
@@ -66,20 +102,17 @@ def _shell_entries(repo, range_expr, tmp):
             # Without a shell extension, shellness would need
             # the shebang (i.e. the content), so those entries
             # stay skipped.
-            ext = os.path.splitext(entry["path"])[1].lower()
             if ext in SHELL_EXT:
                 raise OverLimitShell(
                     f"{entry['path']} is a shell file over "
                     f"the {check_blobs.EXTRACT_LIMIT} byte "
                     f"({check_blobs.EXTRACT_LIMIT // (1024 * 1024)}"
                     f" MiB) extraction limit "
-                    f"({entry.get('size', '?')} bytes) — "
+                    f"({sizes[entry['blob']]} bytes) — "
                     "cannot lint it, failing closed")
             continue
-        first = b""
-        with open(os.path.join(tmp, entry["file"]), "rb") as fh:
-            first = fh.readline()
-        if _is_shell(entry, first):
+        if ext in SHELL_EXT or _is_shell(
+                entry, _first_line(repo, entry["blob"])):
             picked.append(entry)
     return picked
 
@@ -91,31 +124,41 @@ def main(argv=None):
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args(argv)
     repo = os.path.abspath(args.repo)
+    try:
+        picked = _pick_shell(repo, args.range)
+    except (check_blobs.RangeFailure,
+            OverLimitShell) as exc:
+        # Item 19: this covers --list too — the pick raises
+        # before any count is printed, so an over-limit shell
+        # file is never silently uncounted.
+        print(f"shellcheck: {exc} — failing closed",
+              file=sys.stderr)
+        return 2
+    if args.list:
+        print(len(picked))
+        return 0
+    if not picked:
+        print("shellcheck: no shell files in range")
+        return 0
+    keys = {(e["path"], e["blob"]) for e in picked}
     with tempfile.TemporaryDirectory(prefix="repokit-shell-") \
             as tmp:
         try:
-            picked = _shell_entries(repo, args.range, tmp)
-        except (check_blobs.RangeFailure,
-                OverLimitShell) as exc:
-            # Item 19: this covers --list too — _shell_entries
-            # raises before any count is printed, so an
-            # over-limit shell file is never silently
-            # uncounted.
+            manifest = check_blobs.extract(
+                repo, args.range, tmp,
+                want=lambda e: (e["path"], e["blob"]) in keys)
+        except check_blobs.RangeFailure as exc:
             print(f"shellcheck: {exc} — failing closed",
                   file=sys.stderr)
             return 2
-        if args.list:
-            print(len(picked))
-            return 0
-        if not picked:
-            print("shellcheck: no shell files in range")
-            return 0
+        picked = [e for e in manifest if e["file"] is not None]
         fail = 0
         for entry in picked:
             extracted = os.path.join(tmp, entry["file"])
             print(f"shellcheck: linting {entry['path']}")
             proc = subprocess.run(
-                ["shellcheck", extracted], capture_output=True,
+                ["shellcheck", "-S", "warning", extracted],
+                capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=120)
             out = (proc.stdout + proc.stderr).replace(

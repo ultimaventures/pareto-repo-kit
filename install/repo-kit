@@ -53,9 +53,9 @@
         setup is scriptable and testable. Refuses to overwrite an
         existing patterns-relaxed.txt without --force. Local checks
         add an optional patterns-strict.txt in the same place on top
-        of it (a stricter, hand-kept list that never leaves your
-        machine); CI only ever receives the relaxed list, as the
-        GATE_PATTERNS secret.
+        of it (a stricter, hand-kept list); BOTH lists are
+        local-only and never leave your machine (v0.4.9: the
+        pattern tier does not run in CI).
 
     repo-kit provision OWNER/REPO [--variant A|B] [--dry-run]
         Apply the GitHub setup standard to a public repo through the
@@ -67,14 +67,16 @@
         hardening (read-only default workflow token, approval for
         first-time contributors' fork workflows), and the
         `default-branch` ruleset from templates/rulesets/ (variant A:
-        solo repo, required approvals 0; variant B: an agent or outside
+        solo, human-only repo, required approvals 0 — NOT for agentic
+        development: any write account, an agent or bot included,
+        merges with no human approval; variant B: an agent or outside
         developer holds a write token — 1 approval + Code Owner review,
         with --bypass-user-id putting the owner on the bypass list in
-        pull-request mode), and the GATE_PATTERNS repository secret,
-        set from the tooling checkout's patterns-relaxed.txt via
-        `gh secret set` (the strict list, if any, is never uploaded;
-        --skip-secret opts out). When no patterns-relaxed.txt exists,
-        provision offers to run `repo-kit setup` first. Finally, when
+        pull-request mode. Under either variant, never give an agent
+        a login that acts as you: it carries your admin rights and
+        can rewrite the ruleset itself). Provision sets NO repository secrets
+        (v0.4.9: the pattern tier is local-only and never runs in
+        CI, so there is nothing to upload). Finally, when
         the repo contains a dashboard caller workflow (dashboard.yml
         or self-dashboard.yml — i.e. `repo-kit init` seeded one, or
         the tooling repo itself), Pages is created or switched to be
@@ -91,7 +93,7 @@
         granting one in the normal course of things (friction plus an
         explicit human confirmation, not a security boundary: anything
         running as the owner with write access to .git could forge or
-        bypass local checks entirely; the hard gate is CI). Shows the
+        bypass local checks entirely). Shows the
         exact matches the check found — pattern text and matched
         lines, which the check's own output never prints — and, on
         the owner typing "override", writes a one-push allowance into
@@ -324,11 +326,6 @@ def _ask_list(prompt):
     return [v.strip() for v in raw.split(",") if v.strip()]
 
 
-def _count_patterns(path):
-    return sum(1 for ln in open(path, encoding="utf-8")
-               if ln.strip() and not ln.strip().startswith("#"))
-
-
 def _tier_for_path_fallback(path):
     """Local implementation of gate_common.tier_for_path — the
     same rule (v0.4.8 fix pass, secondary review item 14), used
@@ -491,14 +488,13 @@ def cmd_setup(tooling, args):
              "line,",
              "# # starts a comment, matching is case-insensitive.",
              "# NEVER commit this file anywhere (the tooling repo's",
-             "# .gitignore covers it here). For CI, `repo-kit "
-             "provision`",
-             "# uploads its contents as the GATE_PATTERNS repository",
-             "# secret. An optional patterns-strict.txt beside it (a",
-             "# stricter list you keep by hand) ADDS its patterns to",
-             "# this file's for LOCAL checks only — never instead of",
-             "# them, so the two files cannot drift apart — and is",
-             "# never uploaded anywhere.", ""]
+             "# .gitignore covers it here). It is LOCAL-ONLY: the",
+             "# pattern check runs at pre-push time on this machine",
+             "# and never in CI, so this file is never uploaded",
+             "# anywhere. An optional patterns-strict.txt beside it",
+             "# (a stricter list you keep by hand) ADDS its patterns",
+             "# to this file's — never instead of them, so the two",
+             "# files cannot drift apart.", ""]
     pats = []
 
     def add(section, values):
@@ -553,8 +549,9 @@ def cmd_setup(tooling, args):
     print("=" * 64)
     print("Setup complete.")
     print(f"  Wrote:    {out} ({len(pats)} patterns)")
-    print("  What reads it: the pre-push checks and (via the secret "
-          "below) CI.")
+    print("  What reads it: the pre-push checks (and, in agent "
+          "mode, the pattern service) — it never leaves this "
+          "machine.")
     print("  Edit it anytime: it's a plain text file — one regex per "
           "line,")
     print("  # for comments. Your edits take effect on the next check; "
@@ -567,13 +564,13 @@ def cmd_setup(tooling, args):
     print("  Stricter local list (optional): create patterns-strict.txt")
     print("  beside it in the tooling root — same format — and local")
     print("  checks ADD its patterns to this file's (never instead of")
-    print("  them, so the two can't drift). It never leaves this")
-    print("  machine: CI only ever receives the relaxed list.")
+    print("  them, so the two can't drift). Both lists are local-only:")
+    print("  the pattern check runs at pre-push time on this machine")
+    print("  and never in CI (v0.4.9), so neither is ever uploaded.")
     print("  Next step: run `repo-kit provision OWNER/REPO` for each "
           "project")
-    print("  repo — it sets the GATE_PATTERNS secret from this file, "
-          "so CI")
-    print("  enforces the same list.")
+    print("  repo to apply the GitHub setup standard (settings,")
+    print("  ruleset, Pages) — the pattern list plays no part in it.")
     print("=" * 64)
     return 0
 
@@ -761,33 +758,6 @@ def _load_ruleset(tooling, args):
     return ruleset
 
 
-def _ensure_relaxed_patterns(tooling):
-    """Path to patterns-relaxed.txt, offering setup first if absent.
-
-    The GATE_PATTERNS secret is always sourced from the relaxed list
-    — patterns-strict.txt, when present, is local-only by design and
-    is never uploaded. Returns the path, or None when there is still
-    no list (the offer was declined, or setup produced nothing). A
-    non-interactive run never blocks on the prompt.
-    """
-    relaxed = os.path.join(tooling, "patterns-relaxed.txt")
-    if os.path.exists(relaxed):
-        return relaxed
-    say("no patterns-relaxed.txt in the tooling checkout — CI needs "
-        "it as the GATE_PATTERNS secret")
-    if not sys.stdin.isatty():
-        return None
-    if (_ask("  run `repo-kit setup` now to create it? [y/N] "
-             ) or "").lower() not in ("y", "yes"):
-        return None
-    setup_args = argparse.Namespace(
-        force=False, email=[], domain=[], handle=[], name=[],
-        age_key=None, no_gmail=False, no_tailnet=False, no_paths=False)
-    if cmd_setup(tooling, setup_args) != 0:
-        return None
-    return relaxed if os.path.exists(relaxed) else None
-
-
 def _infer_target():
     """OWNER/REPO from the current directory's git origin remote."""
     proc = subprocess.run(["git", "remote", "get-url", "origin"],
@@ -813,6 +783,12 @@ def cmd_provision(tooling, args):
             "or run inside a clone whose origin is on GitHub")
         return 2
     owner, repo = m.groups()
+    # The variant + credential warnings are NOT printed
+    # here (v0.4.9, owner-ruled): provision is idempotent
+    # and re-run as an audit, so a warning here would nag
+    # on every run. They belong at the selection point —
+    # init's closing next-steps, where the user is about
+    # to choose — and in the README's variant passage.
     base = f"repos/{owner}/{repo}"
     steps = _provision_steps(args, owner, repo)
     try:
@@ -856,23 +832,6 @@ def cmd_provision(tooling, args):
                   "mode, so you can merge your own PRs while the "
                   "approval rule binds token holders. Pass "
                   "--bypass-user-id to pin a specific id instead.")
-        print("\n# GATE_PATTERNS repository secret")
-        if args.skip_secret:
-            print("  skipped (--skip-secret)")
-        else:
-            relaxed = os.path.join(tooling, "patterns-relaxed.txt")
-            if os.path.exists(relaxed):
-                print(f"  $ gh secret set GATE_PATTERNS --repo "
-                      f"{owner}/{repo} < patterns-relaxed.txt "
-                      f"({_count_patterns(relaxed)} patterns from the "
-                      "tooling checkout — patterns-strict.txt, if "
-                      "any, is never uploaded)")
-            else:
-                print("  no patterns-relaxed.txt in the tooling "
-                      "checkout: at run time you are offered "
-                      "`repo-kit setup` first; without a list the "
-                      "secret is left unset and reported as "
-                      "outstanding")
         print("\n# GitHub Pages source (dashboard)")
         if args.skip_pages:
             print("  skipped (--skip-pages)")
@@ -981,96 +940,11 @@ def cmd_provision(tooling, args):
         else:
             say(f"ok — ruleset '{RULESET_NAME}' (variant "
                 f"{args.variant}) {action}")
-    # Output discipline for this section (CodeQL
-    # py/clear-text-logging-sensitive-data flagged the original
-    # shape, and the fix is a design rule, not a suppression):
-    # the secret VALUE is read from patterns-relaxed.txt and
-    # passed only as stdin to `gh secret set` below — and
-    # NOTHING that comes back from those two subprocess calls
-    # is ever printed. gh's stderr is withheld on failure (the
-    # exit code is reported instead): a subprocess that was fed
-    # a secret does not get its output echoed into a log, even
-    # though gh does not echo stdin in practice. Everything
-    # printed here is a status string or a count. The status
-    # variable is named patterns_outstanding rather than
-    # anything with "secret" in it for the same reason: it
-    # never holds the value, and the accurate name keeps
-    # name-based scanners (and readers) from mistaking a
-    # status string for secret material. (Verified with the
-    # CodeQL CLI: with the subprocess output out of the log
-    # flow and the status named for what it is, the query has
-    # no path to report.)
-    patterns_outstanding = None
-    if args.skip_secret:
-        patterns_outstanding = "skipped (--skip-secret)"
-    else:
-        relaxed = _ensure_relaxed_patterns(tooling)
-        if relaxed is None:
-            # A missing secret is a FAILED step (v0.4.8, pass 5):
-            # it used to be recorded as merely "outstanding"
-            # while the run printed the success banner and
-            # exited 0 — provision had applied a standard whose
-            # central secret was absent and called it a match.
-            # Only an explicit --skip-secret is outstanding-yet-
-            # successful.
-            patterns_outstanding = (
-                "NOT set — no patterns-relaxed.txt. Run "
-                "`repo-kit setup`, then re-run provision; or by "
-                "hand: gh secret set GATE_PATTERNS --repo "
-                f"{owner}/{repo} < patterns-relaxed.txt")
-            failed_steps.append("GATE_PATTERNS secret")
-        elif _count_patterns(relaxed) == 0:
-            patterns_outstanding = (
-                "NOT set — patterns-relaxed.txt exists but "
-                "contains no patterns (empty or comments only), so "
-                "there is nothing to upload. Add patterns, or "
-                "re-run `repo-kit setup --force`, then re-run "
-                "provision.")
-            say("FAILED — GATE_PATTERNS secret not set: "
-                "patterns-relaxed.txt contains no patterns")
-            failed_steps.append("GATE_PATTERNS secret")
-        else:
-            with open(relaxed, encoding="utf-8") as fh:
-                value = fh.read()
-            proc = subprocess.run(
-                ["gh", "secret", "set", "GATE_PATTERNS",
-                 "--repo", f"{owner}/{repo}"],
-                input=value, capture_output=True, text=True)
-            if proc.returncode != 0:
-                say("FAILED setting the GATE_PATTERNS secret: "
-                    f"gh exited {proc.returncode} (its output "
-                    "is withheld — it was fed the secret value)")
-                patterns_outstanding = \
-                    f"FAILED to set (gh exited {proc.returncode})"
-                failed_steps.append("GATE_PATTERNS secret")
-            else:
-                say("ok — GATE_PATTERNS secret set from "
-                    "patterns-relaxed.txt "
-                    f"({_count_patterns(relaxed)} patterns; the "
-                    "strict list is never uploaded)")
-                # Dependabot reads a SEPARATE secret store: set
-                # the same value there, or every Dependabot PR
-                # lands in the gate's cannot-run path (v0.4.3,
-                # reviewer round 3 item 6a).
-                proc = subprocess.run(
-                    ["gh", "secret", "set", "GATE_PATTERNS",
-                     "--app", "dependabot",
-                     "--repo", f"{owner}/{repo}"],
-                    input=value, capture_output=True, text=True)
-                if proc.returncode != 0:
-                    say("FAILED setting the Dependabot "
-                        "GATE_PATTERNS secret: gh exited "
-                        f"{proc.returncode} (output withheld — "
-                        "it was fed the secret value)")
-                    patterns_outstanding = \
-                        "FAILED to set for Dependabot " \
-                        f"(gh exited {proc.returncode})"
-                    failed_steps.append(
-                        "GATE_PATTERNS secret (Dependabot)")
-                else:
-                    say("ok — GATE_PATTERNS also set for "
-                        "Dependabot (its PRs read a separate "
-                        "secret store)")
+    # No secret is set here (v0.4.9, owner ruling D1):
+    # the pattern tier is local-only and never runs in CI,
+    # so provision uploads nothing. (Up to v0.4.8 this
+    # section set the GATE_PATTERNS repository secret
+    # from patterns-relaxed.txt, Dependabot store included.)
     if args.variant == "B":
         # Variant B's ruleset requires Code Owner review, which is
         # inert without a CODEOWNERS file in the repo (v0.4.8,
@@ -1203,8 +1077,6 @@ def cmd_provision(tooling, args):
         say(f"done — {owner}/{repo} matches the GitHub setup "
             "standard. Re-run anytime to re-apply or audit; it is "
             "idempotent.")
-    if patterns_outstanding:
-        say(f"OUTSTANDING: GATE_PATTERNS secret {patterns_outstanding}")
     return 1 if failed_steps else 0
 
 
@@ -1531,10 +1403,24 @@ def cmd_init(tooling, repo):
     merge_gitignore(tooling, repo)
     install_hooks(tooling, repo)
     say("done. Next: edit project.public.yaml + PLAN.md, then run "
-        "`repo-kit provision` — it sets the GATE_PATTERNS secret "
-        "from your patterns-relaxed.txt and, because this repo has "
+        "`repo-kit provision` — it applies the GitHub setup "
+        "standard (settings + ruleset) and, because this repo has "
         "a dashboard workflow, sets Pages to source from GitHub "
         "Actions. No manual repo settings remain.")
+    # The variant choice, at the selection point (v0.4.9,
+    # owner-ruled): init is the install moment — the user
+    # reads this once, when they are about to pick, instead
+    # of on every provision re-run. Short and plain on
+    # purpose; the README's variant passage carries the
+    # full version.
+    say("Picking the ruleset variant (provision's --variant): "
+        "A is the default and fits solo, human-only repos. "
+        "Choose B if any agent or bot will hold write access "
+        "— merges then need your approval as code owner. "
+        "Either way: never give an agent a login that acts "
+        "as you (your token or your session). It can rewrite "
+        "these rules itself, and then the guardrails cannot "
+        "protect you.")
 
 
 def _git_dir(repo):
@@ -1717,7 +1603,7 @@ def cmd_uninstall(tooling, repo):
         "CONTRIBUTING.md, adr/ and review/ (your content once "
         "created); the pattern lists in the tooling checkout "
         "(shared by all repos); and anything `repo-kit provision` "
-        "set on GitHub (the GATE_PATTERNS secret, ruleset, Pages) "
+        "set on GitHub (ruleset, Pages, repo settings) "
         "— repo-kit has no unprovision; those live in the repo's "
         "GitHub settings.")
     return 0
@@ -2300,11 +2186,6 @@ def main(argv=None):
                     help="status-check context the ruleset requires "
                          "(repeatable; default: the template's — the "
                          "gate workflow's 'gate / gate')")
-    sp.add_argument("--skip-secret", action="store_true",
-                    help="do not set the GATE_PATTERNS repository "
-                         "secret from patterns-relaxed.txt (default: "
-                         "set it; without a list you are offered "
-                         "`repo-kit setup` first)")
     sp.add_argument("--skip-pages", action="store_true",
                     help="do not set the GitHub Pages source to "
                          "GitHub Actions (default: set it when the "

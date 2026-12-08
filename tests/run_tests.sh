@@ -646,14 +646,22 @@ open(os.path.join(sha_repo, "g.txt"), "w").write("y\n")
 subprocess.run(["git", "-C", sha_repo, "add", "-A"], check=True)
 subprocess.run(["git", "-C", sha_repo, "commit", "-qm", "second"], check=True)
 try:
+    # v0.4.9 (item E): the emitted form is the REPO's own
+    # empty tree — on this SHA-256 fixture, the SHA-256 form.
+    # (Up to v0.4.8 the return was normalized to the SHA-1
+    # form and consumers reduced it before use; raw-range
+    # consumers — the gitleaks leg — got an unresolvable
+    # range. Recognition of both sentinel forms, asserted
+    # here, is unchanged.)
     out = gate_common.effective_range(
         sha_repo, gate_common.EMPTY_TREE_SHA256 + "..HEAD")
-    ok11 = out.startswith(gate_common.EMPTY_TREE + "..")
+    ok11 = out.startswith(gate_common.EMPTY_TREE_SHA256 + "..")
 except Exception:
     ok11 = False
 try:
     out0 = gate_common.effective_range(sha_repo, "0" * 64 + "..HEAD")
-    ok11 = ok11 and out0.startswith(gate_common.EMPTY_TREE + "..")
+    ok11 = ok11 and out0.startswith(
+        gate_common.EMPTY_TREE_SHA256 + "..")
 except Exception:
     ok11 = False
 check("fixpass: sha256 empty-tree + 64-zero ranges are sentinels (item 11)", ok11)
@@ -696,6 +704,46 @@ head8 = subprocess.run(["git", "-C", repo8, "rev-parse", "HEAD"],
 paths = sorted(e["path"] for e in cb.range_blobs(repo8, head8))
 check("fixpass: (blob, extension) dedupe keeps .txt and .json (item 8)",
       paths == ["same.json", "same.txt"])
+
+# Item 4 (primary review, v0.4.9): commit_blobs reads blob
+# ids from the diff itself (diff-tree --raw). A merge's
+# entries must be its RESULT tree's blobs, a rename lands
+# under its new name, a deletion is absent, and batch sizes
+# agree with per-blob sizes.
+repo4 = os.path.join(WORK, "raw-repo")
+subprocess.run(["git", "init", "-q", "-b", "main", repo4], check=True)
+for _a in (["config", "user.email", "t@t"],
+           ["config", "user.name", "t"]):
+    subprocess.run(["git", "-C", repo4] + _a, check=True)
+def w4(name, text):
+    open(os.path.join(repo4, name), "w").write(text)
+def run4(*args):
+    subprocess.run(["git", "-C", repo4] + list(args), check=True)
+w4("keep.txt", "v1\n"); w4("gone.txt", "x\n"); w4("old.txt", "r\n")
+run4("add", "-A"); run4("commit", "-qm", "root")
+run4("checkout", "-qb", "side")
+w4("keep.txt", "v2-side\n"); run4("commit", "-qam", "side")
+run4("checkout", "-q", "main")
+run4("mv", "old.txt", "new.txt"); run4("rm", "-q", "gone.txt")
+run4("commit", "-qam", "rename+delete")
+run4("merge", "-q", "--no-ff", "side", "-m", "merge side")
+mrg = subprocess.run(["git", "-C", repo4, "rev-parse", "HEAD"],
+                     capture_output=True, text=True).stdout.strip()
+pairs = dict(cb.commit_blobs(repo4, mrg))
+side_blob = subprocess.run(
+    ["git", "-C", repo4, "rev-parse", "side:keep.txt"],
+    capture_output=True, text=True).stdout.strip()
+check("fixpass: merge enumeration carries the result-tree blob (item 4)",
+      pairs.get("keep.txt") == side_blob and "gone.txt" not in pairs)
+prev4 = subprocess.run(["git", "-C", repo4, "rev-parse", "HEAD~1"],
+                       capture_output=True, text=True).stdout.strip()
+pairs2 = dict(cb.commit_blobs(repo4, prev4))
+check("fixpass: rename enumerates the new name, deletion absent (item 4)",
+      "new.txt" in pairs2 and "old.txt" not in pairs2
+      and "gone.txt" not in pairs2)
+sizes4 = cb.blob_sizes(repo4, [b for _p, b in pairs.items()])
+check("fixpass: batch sizes agree with per-blob sizes (item 4)",
+      all(sizes4[b] == cb.blob_size(repo4, b) for b in sizes4))
 
 # Q2 (correction pass, confirmation review): the repo-kit
 # module docstring must document EVERY subcommand main()
@@ -871,6 +919,18 @@ open('$R2/big.sh', 'wb').write(b'#!/bin/sh\necho x\n' + b'# pad\n' * (6 * 1024 *
     if [ $? -eq 2 ]; then ok "fixpass: shellcheck driver exit is 2 with the reason (item 19)"; else bad "fixpass: shellcheck driver exit is 2 with the reason (item 19)"; fi
     expect_grep "fixpass: driver failure names the size limit (item 19)" "$OUT" "MiB"
     git -C "$R2" reset -q --hard HEAD~1
+    # Item 5 (primary review): the severity threshold is
+    # -S warning — a style-only finding passes, a warning
+    # fails. Driver level: no push needed.
+    printf '#!/bin/sh\nx=`date`\necho "$x"\n' > "$R2/style.sh"; commit "$R2" style-only
+    python3 "$SRC/tools/shellcheck_check.py" --repo "$R2" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "fixpass: style-only shell finding passes at -S warning (item 5)" $?
+    git -C "$R2" reset -q --hard HEAD~1
+    printf '#!/bin/sh\ncd $1\nmake\n' > "$R2/warn.sh"; commit "$R2" warning-level
+    python3 "$SRC/tools/shellcheck_check.py" --repo "$R2" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 1 "fixpass: warning-level shell finding fails at -S warning (item 5)" $?
+    expect_grep "fixpass: the warning finding is reported (item 5)" "$OUT" "SC2164"
+    git -C "$R2" reset -q --hard HEAD~1
   else
     skip "fixpass: shell-tier cases (no shellcheck)"
   fi
@@ -935,7 +995,7 @@ open('$R7/big2.bin', 'wb').write(b'x' * (50 * 1024 * 1024))"
   commit "$R7" add-bigger
   python3 "$SRC/tools/file_hygiene.py" --repo "$R7" --range "HEAD~1..HEAD" --mode primary --limit-kib 40000 >"$OUT" 2>&1
   expect_rc 1 "fixpass: over-both-limits blob still fails (item 7 wording)" $?
-  expect_grep "fixpass: over-both message names why it could not be scanned" "$OUT" "extraction limit is why its content"
+  expect_grep "fixpass: over-both message names why it could not be scanned" "$OUT" "extraction limit is the one that"
   expect_no_grep "fixpass: over-both message does not claim a single binding constraint" "$OUT" "the binding"
 
   # Item 15: a FAILED boundary rev-list falls back to a
@@ -946,19 +1006,122 @@ open('$R7/big2.bin', 'wb').write(b'x' * (50 * 1024 * 1024))"
   expect_rc 1 "fixpass: failed boundary computation does not pass silently (item 15)" $?
   expect_grep "fixpass: boundary failure prints its notice (item 15)" "$OUT" "boundary computation"
 
-  # Item 5 / choice A: the shared CI pattern-setup helper's
-  # three branches, at shell level.
-  local H="$SRC/tools/ci_pattern_setup.sh"
-  ( GATE_PATTERNS="swordfish" EVENT_NAME=pull_request IS_FORK=false IS_DEPENDABOT=false sh -c '. "$1"; echo "FILE=$GATE_PATTERNS_FILE"' _ "$H" ) >"$OUT" 2>&1
-  expect_grep "fixpass: helper writes the list when the secret is present (item 5)" "$OUT" "FILE=/tmp/patterns-relaxed.txt"
-  ( GATE_PATTERNS="" EVENT_NAME=pull_request IS_FORK=true IS_DEPENDABOT=false sh -c '. "$1"; echo "GAP=$REPOKIT_PATTERN_GAP_OK"' _ "$H" ) >"$OUT" 2>&1
-  expect_grep "fixpass: helper opts out for a fork PR (item 5)" "$OUT" "GAP=1"
-  expect_grep "fixpass: helper warning is the ruled wording (item 5)" "$OUT" "did NOT run on this pull request"
-  ( GATE_PATTERNS="" EVENT_NAME=pull_request IS_FORK=false IS_DEPENDABOT=true sh -c '. "$1"; echo "GAP=$REPOKIT_PATTERN_GAP_OK"' _ "$H" ) >"$OUT" 2>&1
-  expect_grep "fixpass: helper opts out for a Dependabot PR (item 5)" "$OUT" "GAP=1"
-  ( GATE_PATTERNS="" EVENT_NAME=pull_request IS_FORK=false IS_DEPENDABOT=false sh -c '. "$1"' _ "$H" ) >"$OUT" 2>&1
-  expect_rc 1 "fixpass: helper fails a same-repo PR with no secret (item 5)" $?
-  expect_grep "fixpass: helper error names the empty secret (item 5)" "$OUT" "::error::"
+  # D1 (v0.4.9, replaces the fix pass's item-5 helper
+  # cases): the pattern tier never runs in CI. With no list
+  # available, a CI run stands the tier down by design (the
+  # exit code reflects the warnings tier only) — even over
+  # a range a local list would have blocked — and the
+  # retired REPOKIT_PATTERN_GAP_OK buys nothing anywhere:
+  # a local run under the old opt-out still fails closed
+  # on the coverage gap.
+  ( GITHUB_ACTIONS=true python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..$head" ) >"$OUT" 2>&1
+  expect_rc 0 "fixpass: CI run with no list passes (pattern tier local-only, D1)" $?
+  expect_grep "fixpass: CI absence states the design (D1)" "$OUT" "local-only by design"
+  echo swordfish > "$R/cihit.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: ci hit fixture"
+  ( GITHUB_ACTIONS=true python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "fixpass: CI run does not flag a would-be pattern hit (D1)" $?
+  expect_no_grep "fixpass: no pattern failure is reported in CI (D1)" "$OUT" "matches blocked personal pattern"
+  git -C "$R" reset -q --hard "$head"
+  # The GITHUB_ACTIONS scrub matters: the suite itself
+  # runs inside GitHub Actions, whose runner exports
+  # GITHUB_ACTIONS=true into every step — unscrubbed, this
+  # "local" run took the CI stand-down branch and passed
+  # (the v0.4.9 PR's tests job caught it; a local run
+  # without the ambient variable could not).
+  ( env -u GITHUB_ACTIONS REPOKIT_PATTERN_GAP_OK=1 python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..$head" </dev/null ) >"$OUT" 2>&1
+  expect_rc 1 "fixpass: retired GAP_OK no longer opts out locally (D1)" $?
+  expect_no_grep "fixpass: local GAP_OK run is not the CI branch (D1)" "$OUT" "local-only by design"
+  # v0.4.9 secondary minor: the CI stand-down is only for a
+  # list that was never requested. A list REQUESTED via
+  # GATE_PATTERNS_FILE but not loadable (missing path) is a
+  # configuration error — no stand-down line, and with no
+  # terminal it fails closed on the coverage gap. A list
+  # that IS hand-wired into CI still runs the tier there.
+  ( GITHUB_ACTIONS=true GATE_PATTERNS_FILE="$WORK/no-such-list.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..$head" </dev/null ) >"$OUT" 2>&1
+  expect_rc 1 "fixpass: CI run with a requested-but-missing list fails (v0.4.9 secondary)" $?
+  expect_grep "fixpass: requested-missing is a coverage gap, not an absence (v0.4.9 secondary)" "$OUT" "no pattern list is available"
+  expect_no_grep "fixpass: requested-missing does not claim the designed absence (v0.4.9 secondary)" "$OUT" "local-only by design"
+  echo swordfish > "$R/cihit.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: ci hit fixture"
+  printf 'swordfish\n' > "$WORK/ci-pats.txt"
+  ( GITHUB_ACTIONS=true GATE_PATTERNS_FILE="$WORK/ci-pats.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "$base..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "fixpass: hand-wired list runs the tier in CI (v0.4.9 secondary)" $?
+  expect_grep "fixpass: hand-wired CI run reports the block (v0.4.9 secondary)" "$OUT" "adds content matching blocked personal pattern"
+  git -C "$R" reset -q --hard "$head"
+
+  # Item E (state-review list; confirmed by a live builder
+  # test, fixed in v0.4.9): on a SHA-256 repo's first push,
+  # effective_range emitted the SHA-1 empty-tree id, which
+  # does not resolve there — the range was garbage for
+  # every consumer, and the gitleaks leg (which scans the
+  # dispatcher's range verbatim) scanned nothing. The
+  # emitted sentinel is now the repo's own format, in
+  # gate_common and in the dispatcher's derivation alike,
+  # and the root commit is actually scanned.
+  local R256="$WORK/r256"; git init -q --object-format=sha256 "$R256"
+  git -C "$R256" config user.email test@example.com; git -C "$R256" config user.name Test
+  echo swordfish > "$R256/s.txt"; git -C "$R256" add -A; git -C "$R256" commit -qm "feat: root"
+  printf 'swordfish\n' > "$WORK/pats256.txt"
+  python3 - "$T" "$R256" <<'PYEOF' >"$WORK/e-unit.out" 2>&1
+import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import gate_common
+r = gate_common.effective_range(sys.argv[2], "HEAD~1..HEAD")
+assert r.startswith(gate_common.EMPTY_TREE_SHA256 + ".."), r
+assert gate_common.range_commits(sys.argv[2], "HEAD~1..HEAD"), \
+    "range_commits named no commits"
+print("item E unit ok")
+PYEOF
+  expect_rc 0 "fixpass: effective_range emits the sha256 empty tree (item E)" $?
+  expect_grep "fixpass: sha256 unit assertions ran (item E)" "$WORK/e-unit.out" "item E unit ok"
+  # The fix-tail review's grep found a third emission
+  # site: the packet tool's own base fallback (a first
+  # packet on a single-commit repo) also used the SHA-1
+  # form. R256 has exactly one commit, so HEAD~1 fails
+  # and the fallback fires.
+  python3 - "$T" "$R256" <<'PYEOF' >"$WORK/e-packet.out" 2>&1
+import sys, types
+sys.path.insert(0, sys.argv[1] + "/tools")
+import gate_common, review_packet
+b = review_packet.resolve_base(
+    types.SimpleNamespace(base=None), sys.argv[2], [], "HEAD")
+assert b == gate_common.EMPTY_TREE_SHA256, b
+print("item E packet-base ok")
+PYEOF
+  expect_rc 0 "fixpass: packet base fallback is repo-format (item E, third site)" $?
+  expect_grep "fixpass: packet-base assertion ran (item E)" "$WORK/e-packet.out" "item E packet-base ok"
+  ( GATE_PATTERNS_FILE="$WORK/pats256.txt" python3 "$T/tools/ci_checks.py" --repo "$R256" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "fixpass: sha256 root commit is scanned, not skipped (item E)" $?
+  expect_grep "fixpass: sha256 scan reports the block (item E)" "$OUT" "adds content matching blocked personal pattern"
+
+  # CODEOWNERS warning (v0.4.9, owner-ruled): advisory —
+  # fires on an edit and on a deletion, never fails the
+  # run, and stays silent when the file is untouched.
+  mkdir -p "$R/.github"; printf '* @ultimaventures\n' > "$R/.github/CODEOWNERS"
+  printf 'swordfish\n' > "$WORK/pats-co.txt"
+  git -C "$R" add -A; commit "$R" "feat: add codeowners"
+  ( GATE_PATTERNS_FILE="$WORK/pats-co.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "fixpass: CODEOWNERS edit does not fail the run (warning)" $?
+  expect_grep "fixpass: CODEOWNERS edit warns (warning)" "$OUT" "WARNING — this change edits .github/CODEOWNERS"
+  git -C "$R" rm -q .github/CODEOWNERS; commit "$R" "feat: drop codeowners"
+  ( GATE_PATTERNS_FILE="$WORK/pats-co.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_grep "fixpass: CODEOWNERS deletion warns (warning)" "$OUT" "WARNING — this change edits .github/CODEOWNERS"
+  echo more > "$R/more.txt"; git -C "$R" add -A; commit "$R" "feat: more"
+  ( GATE_PATTERNS_FILE="$WORK/pats-co.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_no_grep "fixpass: no CODEOWNERS warning when untouched (warning)" "$OUT" "this change edits"
+
+  # Item 6 (primary review): GitHub's synthetic merge subject
+  # is exempt from the format warning; a human merge subject
+  # is not.
+  printf 'zzz-no-match-zzz\n' > "$WORK/fx-pats.txt"
+  git -C "$R" commit -q --allow-empty -m "Merge 0123456789abcdef0123456789abcdef01234567 into 89abcdef0123456789abcdef0123456789abcdef01"
+  ( GATE_PATTERNS_FILE="$WORK/fx-pats.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "$head..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "fixpass: synthetic-merge range passes (item 6)" $?
+  expect_no_grep "fixpass: no format warning for the synthetic merge subject (item 6)" "$OUT" "Commit format"
+  git -C "$R" reset -q --hard "$head"
+  git -C "$R" commit -q --allow-empty -m "Merge branch 'x'"
+  ( GATE_PATTERNS_FILE="$WORK/fx-pats.txt" python3 "$T/tools/ci_checks.py" --repo "$R" --range "$head..HEAD" ) >"$OUT" 2>&1
+  expect_grep "fixpass: a human merge subject still warns (item 6)" "$OUT" "Commit format"
+  git -C "$R" reset -q --hard "$head"
 
   # Items 3 + 16: init surface — CODEOWNERS locations, fresh
   # init, linked worktree hooks, dangling-marker .gitignore.

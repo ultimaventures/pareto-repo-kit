@@ -54,7 +54,8 @@ import sys
 from datetime import datetime, timezone
 
 from gate_common import (  # noqa: E402
-    EMPTY_TREE, discover_pattern_files, load_patterns)
+    EMPTY_TREES, discover_pattern_files, empty_tree,
+    load_patterns)
 
 STATE_NAME = "repo-kit-packet-state.json"
 STACK_CAP = 10
@@ -309,8 +310,14 @@ def resolve_base(args, repo, stack, head):
         base = stack[-1]["sha"]
     if not base:
         p = sh(["git", "rev-parse", "--verify", "HEAD~1"], repo)
-        base = p.stdout.strip() if p.returncode == 0 else EMPTY_TREE
-    if base != EMPTY_TREE:
+        # The fallback base is the repo's OWN empty tree
+        # (v0.4.9, item E — the third emission site, found by
+        # the fix-tail review's grep): the SHA-1 form does
+        # not resolve on a SHA-256 repo, so a first packet
+        # on a single-commit SHA-256 repo named no commits.
+        base = p.stdout.strip() if p.returncode == 0 \
+            else empty_tree(repo)
+    if base not in EMPTY_TREES:
         p = sh(["git", "merge-base", "--is-ancestor", base, "HEAD"], repo)
         if p.returncode != 0:
             raise RuntimeError(

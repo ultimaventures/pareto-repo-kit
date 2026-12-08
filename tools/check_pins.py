@@ -183,12 +183,13 @@ def main():
 
     # The empty-tree id: gate_common is the home; the shell
     # dispatcher's copy (it cannot import the module) must agree.
-    # The hook's literal is the SHA-1 form; the pattern accepts
-    # either hash length so the check itself is not SHA-1-only
-    # (v0.4.8 fix pass, item 11) — agreement with gate_common's
-    # SHA-1 constant is what is being verified.
+    # Since v0.4.9 (item E) the hook DERIVES the empty tree in
+    # the repo's own object format (git hash-object) and keeps
+    # the SHA-1 form only as its fallback literal; the pattern
+    # finds that literal on the assignment line, and agreement
+    # with gate_common's SHA-1 constant is what is verified.
     hook = read("hooks/pre-push") or ""
-    m = re.search(r"EMPTY_TREE=([0-9a-f]{40,64})", hook)
+    m = re.search(r"EMPTY_TREE=[^\n]*?([0-9a-f]{40,64})", hook)
     check("EMPTY_TREE (hooks/pre-push vs gate_common)",
           m.group(1) if m else "<no match>", EMPTY_TREE)
 

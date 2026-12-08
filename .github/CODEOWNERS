@@ -1,0 +1,11 @@
+# Every path in this repo is owned by the repo owner. The
+# default-branch ruleset (variant B) requires review from
+# Code Owners, so a pull request can only be approved for
+# merge by the owner — an agent-authored PR cannot ride on
+# another account's approval. This file is itself covered
+# by the "*" rule, and GitHub evaluates a CODEOWNERS change
+# against the version on the base branch, so editing this
+# file in a PR cannot grant the editor anything: the PR
+# still needs the current owner's approval to merge.
+# (Added in v0.4.9 — state-review item H; see PLAN ns-33.)
+* @ultimaventures

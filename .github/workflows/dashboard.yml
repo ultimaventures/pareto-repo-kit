@@ -17,7 +17,7 @@ on:
       tooling_ref:
         description: "tooling version tag to render with"
         type: string
-        default: "v0.4.8"
+        default: "v0.4.9"
 
 permissions:
   contents: read
@@ -27,17 +27,18 @@ permissions:
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - name: Checkout caller repo (full history — the feed IS the log)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Checkout tooling
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: ${{ inputs.tooling_repo }}
           ref: ${{ inputs.tooling_ref }}

@@ -52,6 +52,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_blobs  # noqa: E402
 
 MARKERS = ("<<<<<<< ", ">>>>>>> ", "<<<<<<<", ">>>>>>>")
+
 def _pem_header(kind):
     # Built from parts on purpose: the contiguous header text in
     # this file is indistinguishable from a leaked key to a secret
@@ -72,6 +73,11 @@ def run_fallback(repo, range_expr, limit_kib):
     failures = warnings = 0
     try:
         entries = check_blobs.range_blobs(repo, range_expr)
+        # One --batch-check for the whole range (v0.4.9,
+        # primary review item 4), not a cat-file spawn per
+        # blob inside the loop.
+        sizes = check_blobs.blob_sizes(
+            repo, [e["blob"] for e in entries])
     except check_blobs.RangeFailure as exc:
         # A range that cannot be read is a failed check, never
         # an empty one (round 5 item 6).
@@ -80,7 +86,7 @@ def run_fallback(repo, range_expr, limit_kib):
     checked = 0
     for entry in entries:
         name = entry["path"]
-        size = check_blobs.blob_size(repo, entry["blob"])
+        size = sizes[entry["blob"]]
         if size > limit_kib * 1024:
             print(f"::error::File hygiene: {name} is "
                   f"{size // 1024} KiB — large files in public "
@@ -177,8 +183,8 @@ def run_primary(repo, range_expr, limit_kib):
                           "KiB extraction limit, so its content "
                           "could not be scanned. (Your configured "
                           f"limit is {limit_kib} KiB; the "
-                          "extraction limit is why its content "
-                          "could not be scanned.)")
+                          "extraction limit is the one that "
+                          "binds here.)")
                 else:
                     print(f"::error::File hygiene: {path} is "
                           f"{entry['size'] // 1024} KiB — large "

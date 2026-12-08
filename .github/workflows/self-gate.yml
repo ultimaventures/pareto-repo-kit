@@ -20,8 +20,6 @@ permissions:
 jobs:
   gate:
     uses: ./.github/workflows/gate.yml
-    secrets:
-      GATE_PATTERNS: ${{ secrets.GATE_PATTERNS }}
 
   this-prs-gate:
     # The gate above checks this repo with the PUBLISHED tooling at
@@ -32,9 +30,10 @@ jobs:
     # the pin-agreement check.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout this PR (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -51,24 +50,25 @@ jobs:
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           sudo install /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
       - name: Install pre-commit-hooks (pinned)
+        # Version-pinned only, deliberately NOT hash-pinned:
+        # hash-pinning a pip package means storing and
+        # continually updating hashes for its whole dependency
+        # closure across every platform/Python combination
+        # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "pre-commit-hooks==6.0.0"
       - name: Pins agree
         run: python3 tools/check_pins.py
       - name: Run this checkout's checks over the PR range
         env:
-          GATE_PATTERNS: ${{ secrets.GATE_PATTERNS }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
-          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
-          IS_DEPENDABOT: ${{ github.actor == 'dependabot[bot]' }}
         run: |
-          # The pattern-source decision is the reusable gate's,
-          # from the shared helper (v0.4.8 fix pass, item 5 /
-          # choice A): up to the fix pass this job carried only
-          # the secret-present branch, so a fork PR -- which can
-          # never read the secret -- hit the pattern tier with no
-          # list and no opt-out and ran red on a coverage gap.
-          . tools/ci_pattern_setup.sh
+          # No pattern list exists in CI (v0.4.9: the tier is
+          # local-only by design). The 10-pattern-and-format leg
+          # runs ci_checks, which stands the pattern tier down
+          # with a plain statement and contributes the warnings
+          # tier; the gitleaks / hygiene / shellcheck legs run
+          # for real.
           RANGE="origin/${BASE_REF}..HEAD"
           for check in tools/checks/*.sh; do
             echo "== $check (range: $RANGE)"
@@ -80,9 +80,10 @@ jobs:
     # blocker 2) — runs on the PR checkout, so the code under
     # review is the code under test.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -93,6 +94,11 @@ jobs:
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           sudo install /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
       - name: Install pre-commit-hooks (pinned)
+        # Version-pinned only, deliberately NOT hash-pinned:
+        # hash-pinning a pip package means storing and
+        # continually updating hashes for its whole dependency
+        # closure across every platform/Python combination
+        # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "pre-commit-hooks==6.0.0"
       - name: Run the in-repo suite
         run: bash tests/run_tests.sh
