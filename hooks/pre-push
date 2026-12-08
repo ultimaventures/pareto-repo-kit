@@ -213,6 +213,45 @@ if [ -n "$_raw_disabled" ]; then
     set +f
   fi
 fi
+# Per-repo ADVISORY checks (ns-44, personal mode only): a repo
+# may carry repokit.advisory-checks in its git config (managed
+# with `repo-kit checks --advisory <name>`) naming blocking
+# checks downgraded to advisory — the check still runs and
+# still prints everything it finds, but its failure does not
+# stop the push, and the dispatcher records the outcome as
+# advisory-with-findings for the report and the stamp (an
+# accepted, recorded weakening, never a silent pass). A check
+# that is both disabled and advisory does not run: the
+# disable list is consulted first and wins. In AGENT mode the
+# advisory list is ignored exactly as the disable list is
+# (ADR-001): there, which checks run — and how hard they
+# gate — is the supervisor's decision, and the list's
+# presence is reported, not honored.
+ADVISORY_NORM=""
+_raw_advisory=$(git config --get repokit.advisory-checks 2>/dev/null || true)
+if [ -n "$_raw_advisory" ]; then
+  if [ "$AGENT_MODE" -eq 1 ]; then
+    echo "repo-tooling: this repo sets advisory checks ($_raw_advisory) but" >&2
+    echo "this install is in AGENT mode (hooks/enforced.marker) — the" >&2
+    echo "advisory list is IGNORED; the supervisor controls which" >&2
+    echo "checks run here, and every failure gates." >&2
+  else
+    ADVISORY_NORM=$(printf '%s' "$_raw_advisory" | tr ' ' ',' | tr '[:upper:]' '[:lower:]')
+    set -f
+    for _entry in $(printf '%s' "$ADVISORY_NORM" | tr ',' ' '); do
+      case "$_entry" in
+        patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
+        repo-checks|osv-scanner|duplication|complexity| \
+        10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
+        40-shellcheck.sh|50-repo-checks.sh|60-osv-scanner.sh| \
+        70-duplication.sh|80-complexity.sh) ;;
+        *) echo "repo-tooling: unknown check name '$_entry' in" >&2
+           echo "repokit.advisory-checks — ignored (see repo-kit checks)." >&2 ;;
+      esac
+    done
+    set +f
+  fi
+fi
 friendly_name() {
   # The report's name for a check script (the same mapping
   # check_disabled uses, plus the basename itself for a
@@ -270,6 +309,36 @@ check_disabled() {
   esac
   if [ "$_key" = "hygiene" ]; then
     case ",$DISABLED_NORM," in
+      *",file-hygiene,"*) return 0 ;;
+    esac
+  fi
+  return 1
+}
+check_advisory() {
+  # $1 = check script basename. The same name mapping as
+  # check_disabled; consulted only for a check that RAN and
+  # failed (a disabled check never reaches it — off wins).
+  [ -n "$ADVISORY_NORM" ] || return 1
+  case "$1" in
+    10-pattern-and-format.sh) _key="patterns" ;;
+    20-gitleaks.sh) _key="gitleaks" ;;
+    30-file-hygiene.sh) _key="hygiene" ;;
+    40-shellcheck.sh) _key="shellcheck" ;;
+    50-repo-checks.sh) _key="repo-checks" ;;
+    60-osv-scanner.sh) _key="osv-scanner" ;;
+    70-duplication.sh) _key="duplication" ;;
+    80-complexity.sh) _key="complexity" ;;
+    *) _key="" ;;
+  esac
+  case ",$ADVISORY_NORM," in
+    *",$1,"*) return 0 ;;
+  esac
+  [ -n "$_key" ] || return 1
+  case ",$ADVISORY_NORM," in
+    *",$_key,"*) return 0 ;;
+  esac
+  if [ "$_key" = "hygiene" ]; then
+    case ",$ADVISORY_NORM," in
       *",file-hygiene,"*) return 0 ;;
     esac
   fi
@@ -479,8 +548,14 @@ while IFS= read -r RANGE; do
     _accounted="$_accounted $_base"
     if check_disabled "$_base"; then
       echo "— check skipped (disabled in this repo): $_base"
-      _record "$_name" "skipped" \
-        "disabled in this repo (repokit.disabled-checks)"
+      if check_advisory "$_base"; then
+        echo "  (it is also advisory in this repo — off wins: the check does not run)"
+        _record "$_name" "skipped" \
+          "disabled in this repo (repokit.disabled-checks) — off wins over its advisory state (repokit.advisory-checks): the check did not run"
+      else
+        _record "$_name" "skipped" \
+          "disabled in this repo (repokit.disabled-checks)"
+      fi
       continue
     fi
     echo "— check: $_base (range: $RANGE)"
@@ -491,8 +566,17 @@ while IFS= read -r RANGE; do
     "$check" "$RANGE" </dev/null
     _rc=$?
     if [ "$_rc" -ne 0 ]; then
-      fail=1
-      _record "$_name" "failed" "exit $_rc"
+      if check_advisory "$_base"; then
+        # ADVISORY (ns-44): the check ran and reported its
+        # findings above; its failure does not stop this
+        # push, and the record says advisory-with-findings —
+        # never a plain pass, never silent.
+        echo "— check advisory: $_base failed (exit $_rc) — its findings above do not stop this push (advisory in this repo; recorded as advisory-with-findings)"
+        _record "$_name" "advisory-with-findings" "exit $_rc"
+      else
+        fail=1
+        _record "$_name" "failed" "exit $_rc"
+      fi
     else
       _record "$_name" "passed" ""
     fi
@@ -551,8 +635,15 @@ if [ "$fail" -eq 0 ] && [ "$AGENT_MODE" -ne 1 ] \
     && ! check_disabled "50-repo-checks.sh"; then
   if ! python3 -E -s "$TOOLING_HOME/tools/repo_adopt.py" \
       </dev/null; then
-    fail=1
-    _adopt_failed=1
+    if check_advisory "50-repo-checks.sh"; then
+      # The re-run is the repo-checks tier failing again, and
+      # that tier is advisory in this repo (ns-44): the push
+      # proceeds, and the first pass's record stands.
+      echo "repo-tooling: the post-adoption re-run of repo-checks failed, but repo-checks is advisory in this repo — the push proceeds." >&2
+    else
+      fail=1
+      _adopt_failed=1
+    fi
   fi
 fi
 # The review report (ns-24) + verification stamp (ns-25),

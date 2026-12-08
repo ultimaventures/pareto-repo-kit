@@ -4,8 +4,8 @@ checks the REPO ITSELF declares, and report each one's result.
 
 The kit's other tiers check ABOUT the code — patterns in it,
 secrets in it, hygiene of its files, lint of its shell scripts.
-This tier runs the repo's own format-check, lint, build and test
-commands: the project's own test suite is the highest-value
+This tier runs the repo's own format-check, lint, build, test
+and custom commands: the project's own test suite is the highest-value
 deterministic check a repo has, and before this tier it only ran
 later, in CI, after the push this gate exists to precede. The
 kit stays a dispatcher + report (ADR-002): it imposes no
@@ -20,14 +20,28 @@ beyond the exit status.
 DECLARATIONS — WHERE THEY COME FROM (settled by the owner,
 2026-12-07; PLAN ns-29): the gate reads exactly ONE source at
 run time — repo-kit.toml at the repo root, a TOML file with
-up to four string keys, the slot names:
+up to five string keys, the slot names:
 
     format-check = "..."
     lint = "..."
     build = "..."
     test = "..."
+    custom = "..."
 
-each value a command line. The values are commonly POINTERS
+each value a command line. The fifth key, custom (ns-43),
+is for tooling that maps to none of the four — a bespoke
+scanner, a docs checker, a house formatter in check mode.
+It is user-owned and hand-written only: setup and the
+defaults offer never ask about it, never offer it and never
+install it, and no drift notice is ever raised for it (the
+ecosystem sources declare no custom slot, and setup will
+not adopt or install one). Two custom commands chain
+inside the one slot with &&, by ordinary shell semantics.
+It is explicitly NOT a plugin or hook system: one extra
+key in this existing tier, no new mechanism and no new
+canonical check — the verification stamp still accounts
+exactly eight checks, and custom lives inside this tier's
+repo-checks record like the other slots. The values are commonly POINTERS
 into the ecosystem's own declarations (test = "npm test"):
 repo-kit setup reads package.json scripts and Makefile
 targets ONCE, at adoption time, and writes the pointers here,
@@ -96,7 +110,13 @@ defaults set is not installed. Like the personal-mode
 notice, agent-mode detection never throws, never blocks,
 and never affects the exit code.
 
-SLOTS, in the order they run: format-check, lint, build, test.
+SLOTS, in the order they run: format-check, lint, build,
+test, custom. Custom runs after test. In agent mode custom
+inherits the other declared slots' treatment exactly
+(ADR-001): it is never executed there, and a declared
+custom is not drift — detection reads it for comparison
+only, like the other declared slots, and invents no new
+agent-mode behaviour for it.
 
 VERDICTS: a declared command that exits 0 passes; a non-zero
 exit (or a timeout) FAILS and fails the tier (exit 1) — the
@@ -150,6 +170,14 @@ except ImportError:  # Python < 3.11 has no stdlib TOML parser.
     tomllib = None
 
 SLOTS = ("format-check", "lint", "build", "test")
+# Every key repo-kit.toml may declare, in run order: the
+# four ecosystem slots above plus the user-owned custom
+# slot (ns-43), which runs after test. The ecosystem /
+# adoption / drift machinery speaks only of SLOTS — custom
+# has no ecosystem source and is never offered, adopted or
+# drift-noticed; discovery, the --declarations seam and
+# execution speak of DECLARED_SLOTS.
+DECLARED_SLOTS = SLOTS + ("custom",)
 CONFIG_NAME = "repo-kit.toml"
 # The languages the defaults offer (tools/defaults_offer.py)
 # knows, in offer order, and their display names. Detection
@@ -227,9 +255,9 @@ def discover_declarations(repo):
         return None, f"is not valid TOML ({exc})"
     decls = {}
     for key, command in data.items():
-        if key not in SLOTS:
+        if key not in DECLARED_SLOTS:
             return None, f"names unknown key {key!r} (the " \
-                         f"keys are: {', '.join(SLOTS)})"
+                         f"keys are: {', '.join(DECLARED_SLOTS)})"
         if not isinstance(command, str) or not command.strip():
             return None, f"maps key {key!r} to no command — " \
                          "an empty declaration declares " \
@@ -378,7 +406,8 @@ def _config_slots_for_detection(repo):
     if not isinstance(data, dict):
         return set()
     return {k for k, v in data.items()
-            if k in SLOTS and isinstance(v, str) and v.strip()}
+            if k in DECLARED_SLOTS and isinstance(v, str)
+            and v.strip()}
 
 
 def print_agent_drift_notices(repo):
@@ -439,9 +468,9 @@ def load_declarations(path):
                      "to command lines"
     decls = {}
     for slot, command in data.items():
-        if slot not in SLOTS:
+        if slot not in DECLARED_SLOTS:
             return None, f"names unknown slot {slot!r} (the " \
-                         f"slots are: {', '.join(SLOTS)})"
+                         f"slots are: {', '.join(DECLARED_SLOTS)})"
         if not isinstance(command, str) or not command.strip():
             return None, f"maps slot {slot!r} to no command — " \
                          "an empty declaration declares nothing " \
@@ -465,7 +494,7 @@ def run_declared(repo, decls):
     report, and return the number of failures. Undeclared
     slots are reported, never run and never passed."""
     failures = 0
-    for slot in SLOTS:
+    for slot in DECLARED_SLOTS:
         command = decls.get(slot)
         if command is None:
             print(f"repo-checks: {slot}: not declared — did "
@@ -559,10 +588,10 @@ def main(argv=None):
     drift = not agent and decls is config_decls
     if not decls:
         print("repo-checks: NO repo-declared checks ran: this "
-              "repo declares no format-check, lint, build or "
-              "test command of its own, so this tier verified "
-              "NOTHING about the code. A check that does not "
-              "run is not a pass.")
+              "repo declares no format-check, lint, build, "
+              "test or custom command of its own, so this "
+              "tier verified NOTHING about the code. A check "
+              "that does not run is not a pass.")
         print("repo-checks: when this repo declares its own "
               "check commands, this tier runs each one here "
               "and reports pass or fail per command.")

@@ -21,13 +21,14 @@ inside this checkout) or, for CI, one workflow line:
 | Build (or rebuild) your private pattern list | `repo-kit setup` |
 | Install/refresh the pre-push checks in one repo | `repo-kit hooks [REPO]` |
 | Switch one check off (or back on) for one repo — the escape hatch when a check can't run in your environment | `repo-kit checks [REPO] [--off gitleaks] [--on gitleaks]` |
+| Downgrade one blocking check to advisory for one repo (or restore it to blocking) — it still runs and reports, but a failure no longer stops the push, and the downgrade is recorded in the report and stamp | `repo-kit checks [REPO] [--advisory hygiene] [--blocking hygiene]` |
 | Remove everything repo-kit installed in one repo (hook, `.gitignore` block, unmodified template workflows) and report what was left | `repo-kit uninstall [REPO]` |
 | Report this machine's tooling status (built for a dev container's entrypoint; `--hooks-root DIR` also installs hooks in every repo under DIR) | `repo-kit env [--hooks-root DIR]` |
 | Turn **agent mode** on/off for this tooling checkout (or report which mode it's in) — the mode for a containerized agent with its own identity; supervisors run this, agents never do | `repo-kit enforce [on\|off]` |
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
-| Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
+| Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`, `--fresh-reviewer`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
 | Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.0` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.1` |
 
 ## The pieces
 
@@ -43,7 +44,7 @@ inside this checkout) or, for CI, one workflow line:
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.0`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.1`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target
@@ -71,8 +72,9 @@ inside this checkout) or, for CI, one workflow line:
   recorded until the matched content is removed.
 - **Packets speak plain language, and come in two tiers.** The
   packet surface never asks for a raw hash: the remembered top
-  of the stack is the *base review packet* (`--show-base` says
-  what it is, `--set-base` sets it), `--list-commits` lists
+  of the stack is the *last review point* (`--show-base` says
+  what it is, `--set-base` sets it — the flag spellings stay as
+  the power path; only the term changed), `--list-commits` lists
   recent commits numbered by headline, and `--from N` / `--pick`
   start a packet at a commit chosen by headline. A first-ever
   run with no base set refuses in plain language rather than
@@ -85,6 +87,21 @@ inside this checkout) or, for CI, one workflow line:
   summaries, and `--expand PATH` delivers any file from the
   tree in full. (`--base` remains the power-user path, its
   output unchanged.)
+- **A fresh reviewer gets an orientation packet, not a diff.**
+  `repo-kit packet --fresh-reviewer` builds a bounded packet
+  that brings a cold reviewer up to speed on where the project
+  *stands*: status (purpose, finished / open / deferred, known
+  gaps — from `PLAN.md`'s state sections and the project
+  descriptor), the decision index plus the full text of
+  accepted ADRs, planning documents in full when they fit the
+  budget, the codebase map, how to run the checks, and the
+  latest verification snapshot available. What does not fit is
+  named in the packet with its `--expand` path — never dropped
+  quietly — and the packet is deterministic throughout (no
+  agent-written summaries). It is not a diff review, so it
+  does **not** move the last review point; once the reviewer
+  is oriented, `--set-base HEAD` makes subsequent packets
+  deltas from there.
 - **The codebase map lives in the repo — and CI keeps it fresh.**
   `repo-kit map` generates `dev-resources/codebase-map.md` from
   the committed tree — file tree, per-folder symbols, dependency
@@ -212,7 +229,8 @@ in personal mode, and nothing else:
    format reminders, gitleaks, file hygiene, shellcheck, the
    repo's own declared checks (the orchestration tier: the
    repo's format-check / lint / build / test commands, run and
-   reported per command), osv-scanner (known-vulnerable
+   reported per command, plus an optional fifth slot,
+   `custom` — see below), osv-scanner (known-vulnerable
    dependencies: the lockfiles at the range's tip, matched
    against the live OSV database), duplication (a
    report-first measurement: the clones jscpd finds among
@@ -284,6 +302,32 @@ in personal mode, and nothing else:
    observes; it never changes a verdict. In CI the same
    report rides the format-checks step's output and step
    summary, covering that step's own tiers.
+
+**The `custom` slot.** `repo-kit.toml` — the file the
+orchestration tier reads — accepts one optional fifth key,
+`custom`, beside `format-check`, `lint`, `build` and `test`,
+for tooling that maps to none of the four (a bespoke
+scanner, a docs checker, a house formatter in check mode):
+
+```toml
+custom = "python3 tools/my-scanner.py && python3 tools/check-docs.py"
+```
+
+It follows the same contract as the other slots: it runs
+from the repo root, after `test`; its exit code decides
+pass or fail; and its result is reported per command in the
+tier's output and inside the stamp's `repo-checks` record
+(the stamp still accounts exactly eight checks — `custom`
+is not a ninth check, and it is not a plugin or hook
+system). It is **user-owned and hand-written only**: it is
+absent unless you write it, setup never asks about it,
+offers it or installs it, and no drift notice will suggest
+adopting one. Chain two custom commands inside the one
+slot with `&&`, as in the example. Any other unknown key
+in `repo-kit.toml` still fails closed — the typo
+protection is the point. In agent mode, repo-declared
+commands do not run at all, and `custom` inherits that
+exactly.
 
 That is the whole path. Nothing phones home, nothing writes
 outside the repo's `.git` and the checks' own output.
@@ -386,7 +430,21 @@ files still identical to their templates) and reports what it
 deliberately left; `repo-kit checks --off <name>` switches one
 check off for one repo when a check cannot run in your
 environment (honored in personal installs; agent mode ignores
-the list and says so at push time); and `repo-kit enforce off`
+the list and says so at push time); `repo-kit checks
+--advisory <name>` is the middle rung — a blocking check that
+false-positives can be downgraded so it still runs and prints
+everything it finds, but its failure does not stop the push
+(`--blocking <name>` restores it). The downgrade is never
+silent: the gate report and the verification stamp record a
+failed advisory check as *advisory-with-findings*, an
+accepted, recorded weakening, and downgrading a secrets check
+(patterns or gitleaks) prints one caution line at the moment
+of choice. Advisory is downgrade-only — the report-first
+tiers (duplication, complexity) already never block and
+cannot be promoted — a check that is both off and advisory
+does not run (off wins), no setup flow asks about it, and
+agent mode ignores the advisory list exactly as it ignores
+the off list; and `repo-kit enforce off`
 turns agent mode off for a tooling checkout. One broken piece
 should never lock you out of your own repository.
 

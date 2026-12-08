@@ -2929,6 +2929,40 @@ commit as the work itself**:
   the "last review point" in docs and closing
   messages; --show-base/--set-base spellings
   stay as the power path.
+  BUILT (2026-12-07 overnight, v051 worktree;
+  commits 56be97e, 6220c0a, 7024921):
+  `repo-kit packet --fresh-reviewer` — a
+  mutually-exclusive operation on the ns-27
+  front end (refuses range/shape flags in
+  plain language, needs no last review point
+  set, pattern-scanned, never saves the
+  packet stack; the closing states the last
+  review point did not move and teaches
+  --set-base HEAD). Contents deterministic
+  only, provenance on its face: status from
+  PLAN state sections (dashboard step rules)
+  + purpose from project.public.yaml /
+  project.yaml / README fallback; ADR index
+  + full text of ACCEPTED ADRs only;
+  planning docs whole when they fit, else
+  named in a closing "Not included — and how
+  to get it" section with the --expand path;
+  codebase map; how-to-run-checks from
+  declared surfaces only; verification
+  snapshot = STATE.md when present, else an
+  explicit none-found. Budget fitting is
+  priority-ordered whole blocks (snapshot ->
+  map -> accepted ADRs -> planning docs).
+  Rename done across review_packet.py,
+  README, install/repo-kit (flag spellings
+  unchanged). Suite 636/21/7 vs baseline
+  608/21/7 — delta exactly the new cases,
+  failures only the sandbox family;
+  check_pins 0. Judgement calls recorded in
+  the builder report (budget priority order;
+  planning docs = PLAN + root *.md minus
+  README; gaps scoped to what PLAN records;
+  snapshot = STATE.md surface).
 - [ ] ns-42 · QUEUED AMENDMENT (owner-ruled
   2026-12-07, same sequencing as ns-41; shape
   refined the same day): `repo-kit start` — a
@@ -3179,6 +3213,70 @@ commit as the work itself**:
   their store the same way — this extends
   the reviewer's two-routes rule: the route
   a line names is setup or the NAMED store.
+  BUILT (2026-12-07 overnight, v051 worktree;
+  commits 1719a4f, 18bf4cf, 2907ffc, b0a10b2,
+  05ae377): (1) one REGISTRY in
+  install/repo-kit (name, handler, one-line
+  summary, group, State line) generates both
+  the subparsers and the curated top-level
+  --help (~35 lines: 2-line intro, Everyday =
+  bare + setup, power commands grouped, 3
+  examples); the docstring wall is no longer
+  the help source; every command's --help
+  ends with its State line (packet's via an
+  epilog in review_packet.py); the fixpass
+  Q2 pin migrated to the registry form.
+  (2) Bare `repo-kit` = cmd_status: read-only,
+  never prompts, no gh/network (hosted lines
+  print "not checked" + why), exit 0 for
+  not-a-repo and blank states, exit 1 only
+  on a real error (corrupt repo-kit.toml);
+  lines state done / not done / found (never
+  "verified"; "a ruleset present," never
+  "protected"), each naming its store;
+  blank state = neutral header, top-level
+  items only, footer routing lines at the
+  BOTTOM. (3) `repo-kit setup` = the full
+  door: scripted paths keep legacy behaviour
+  for the flagged operations (never chain);
+  a flagless non-interactive setup now also
+  prints the opening/closing checklists and
+  the hosted skip note (v0.5.1 fix pass,
+  Minor 4: the earlier "exactly" overclaimed
+  — the checklists and skip note are new
+  output on that path, benign but not
+  legacy-identical); the interactive
+  door runs opening checklist -> person
+  scope (interview only when no list) ->
+  repo scope (init when missing, defaults
+  offer with its re-ask rule) -> hosted
+  section separated and LAST (DUPLICATES vs
+  GENUINELY NEW lists, local-only detection
+  blind spot stated, provision offered by
+  routing to cmd_provision; uncheckable =
+  skipped-with-note on the closing
+  checklist) -> closing checklist +
+  resumability line. Flags: --local-only,
+  --hosted-only, --ci/--no-ci, --variant,
+  --coderabbit/--no-coderabbit. (4)
+  CodeRabbit in the hosted section: public
+  -> disclosure screen then Enable [y/N]
+  default No, seeds via the ns-22 path and
+  prints the App step as not-verified;
+  private -> information only, seeds nothing
+  (deliberately unlike init --coderabbit,
+  which seeds the checklist); unknown ->
+  warn, never assume public. (5) Pre-
+  existing init wart fixed en route
+  (b0a10b2): merge_gitignore's separator made
+  init's first re-run rewrite its own
+  .gitignore; now byte-stable. No third
+  route found — every checklist line routes
+  to setup or its named store. Suite
+  671/21/7 vs 636/21/7 pre-item (delta
+  exactly the +35 frontdoor cases; failures
+  byte-identical sandbox family);
+  check_pins 0.
 - [ ] ns-43 · QUEUED AMENDMENT (owner-ruled
   2026-12-07; the v0.5.1 queue is ns-41 +
   ns-42 + ns-43 + ns-44, building after the
@@ -3201,6 +3299,34 @@ commit as the work itself**:
   extra key in the existing tier, no new
   mechanism (owner ruled out a second hook
   system 2026-12-07).
+  BUILT (2026-12-07 overnight, v051 worktree;
+  commits b952069, 5f30b94, f2264a0):
+  tools/repo_checks.py keeps SLOTS = the four
+  ecosystem slots (drift/adoption speak only
+  of those — custom has no ecosystem source
+  and is never drift-noticed) and adds
+  DECLARED_SLOTS = SLOTS + ("custom",) in run
+  order: discovery, the declarations seam and
+  run_declared all use it, so custom runs
+  after test with the identical report shape
+  inside the repo-checks record (stamp still
+  eight checks). Unknown keys still fail
+  closed, the error now listing all five
+  keys. defaults_offer validates custom via
+  DECLARED_SLOTS, composes/adopts only the
+  four, and preserves a custom line exactly
+  as written (never re-quoted). Agent mode:
+  a declared custom is not drift and never
+  executes (ADR-001, no new behaviour).
+  review_packet's check-lines surface a
+  declared custom (builder judgement call:
+  a reader surface enumerating the toml keys
+  must not hide a declared check). README
+  gains "The custom slot" — hand-written
+  only, never offered by setup, && chaining,
+  typo protection retained. Suite 699/21/7
+  vs 671/21/7 (delta exactly +28; failures
+  identical sandbox family); check_pins 0.
 - [ ] ns-44 · QUEUED AMENDMENT (owner-ruled
   2026-12-07; v0.5.1 queue, same sequencing):
   per-check ADVISORY state — the missing
@@ -3238,6 +3364,223 @@ commit as the work itself**:
   province). Downgrade-only in v0.5.1:
   promoting a report-first tier to blocking
   is out of scope unless a real case asks.
+  BUILT (2026-12-08, v051 worktree; commits
+  a49069e, 793e5ca, 3801b85): config key
+  repokit.advisory-checks (sibling of
+  repokit.disabled-checks). `repo-kit checks
+  --advisory/--blocking` through the ns-42
+  registry; the dispatcher runs an advisory
+  check, prints its findings, and does not
+  stop the push; gate_report gains the stamp
+  status advisory-with-findings (verdict +
+  stamp lines name the downgrade an accepted,
+  recorded weakening, never a pass; the check
+  counts as ran). One caution line at the
+  moment of choice when a secrets check
+  (patterns/gitleaks) newly becomes advisory.
+  Agent mode ignores the advisory list
+  exactly as it ignores --off, and says so;
+  agent-mode failures record as plain failed.
+  Off wins over advisory, and the stamp says
+  so. --advisory/--blocking on a report-first
+  tier refuse (exit 2, no change). Uninstall
+  also removes the advisory list; bare status
+  shows advisory checks when any are set.
+  Suite 725/21/8 vs the 699/21/7 baseline —
+  failure set byte-identical (sandbox
+  family); the config-persistent gate cases
+  are probed skips here (shim strips
+  repokit.* config), CI-genuine; check_pins
+  exit 0. Verified independently by the
+  coordinator (full suite re-run).
+- [x] ns-45 · v0.5.1 ROUND — OWNER DIRECTIVE
+  (2026-12-07, overnight): build the ruled
+  queue — ns-41 (fresh reviewer packet +
+  last-review-point rename), ns-42 (bare =
+  status, setup = full door, as RULED with
+  footer routing lines, registry-generated
+  curated --help, State lines), ns-43 (custom
+  slot), ns-44 (advisory checks) — in the
+  v051 worktree (branch v051, based on the
+  v0.5 head), WITHOUT touching the frozen
+  v0.5 deliverable tree in the main staging
+  worktree. The owner has NOT yet applied
+  the v0.5 patch; the round's deliverable is
+  a patch based on the v0.5 tree, stacked
+  behind his apply (tree-verified the same
+  way; divergence in his apply reconciles
+  like the v0.4.9 follow-up did). Working
+  arrangement for the night: builder and
+  reviewer iterate directly (standing
+  direct-return); anything needing an owner
+  DECISION is queued in this round's record
+  for the morning, never decided by the
+  builder; everything decision-free moves.
+  VERSION handling: this branch does NOT
+  bump VERSION or pins — the version number
+  for the round is set at its own close-out,
+  with the pin pairing done in the same
+  commit this time (RELEASING.md step 1).
+  PROGRESS: baseline (2e78aaa) suite 608/21/7,
+  check_pins 0. ns-41 BUILT + verified
+  (636/21/7, check_pins 0) — see ns-41 entry.
+  ns-42 BUILT + verified (671/21/7,
+  check_pins 0) — see ns-42 entry. ns-43
+  BUILT + verified (699/21/7, check_pins 0)
+  — see ns-43 entry. ns-44 BUILT + verified
+  (725/21/8, check_pins 0) — see ns-44
+  entry. ALL FOUR ITEMS BUILT. Queued owner
+  decisions: none so far.
+  BLOCKER RAISED AND LIFTED (2026-12-08):
+  the ns-44 builder's first exec in this
+  worktree triggered a system execution-risk
+  notice (recorded here at ~00:09 ET; the
+  builder stopped before any change, HEAD
+  and tree verified unchanged). The owner
+  investigated (the flagged command was the
+  builder's opening cd + branch + ls) and
+  EXPLICITLY APPROVED executing code / git
+  operations in this worktree on 2026-12-08;
+  ns-44 was then built per its entry. Next:
+  the round packet (base 2e78aaa) and the
+  review loop.
+  REVIEW (2026-12-08): the round packet
+  (2e78aaa..f209006) returned NEEDS FIXES —
+  4 majors, 5 minors. Disposition at
+  review/feedback/2026-12-08-v051-disposition-primary.md
+  (local-only review folder). QUEUED OWNER
+  DECISION (Major 4, from that review): the
+  fresh-reviewer packet builds its body from
+  the WORKING TREE but stamps HEAD's commit
+  and tree SHA in its header, so with
+  uncommitted edits the provenance claim is
+  false. Options: (a) read the committed
+  tree like every other packet type
+  (reviewer's recommendation), or (b) keep
+  working-tree reads and re-stamp the header
+  honestly, dropping the tree line. NOT
+  decided by the builder; no fix attempted.
+  FIX PASS (2026-12-08, everything except
+  Major 4): Major 1 — the CodeRabbit
+  question is now reached by a plain
+  interactive setup (call condition:
+  not --no-coderabbit and (--coderabbit or
+  interactive)), with pty suite cases for
+  the yes and no answers. Major 2 —
+  RECONCILED: the code returns 2 on the
+  fresh+range and cmd_checks refusals
+  (verified by direct runs); the suite's
+  expect_rc "1" asserts any-non-zero by its
+  own definition, so the cases passed and
+  the packet rendering misled; the four
+  refusal cases now pin exactly 2 via a new
+  expect_rc_exact helper. Major 3 — first
+  suite case reaching the door -> provision
+  route (stub gh, --ci): provision runs with
+  the parsed OWNER/REPO and variant A; the
+  hand-built Namespace matched every args.*
+  read, no gap exposed. Minors 1/2/3/5 —
+  single-quoted TOML declarations now read
+  by _check_lines (+case); the b0a10b2
+  discriminating case added (init twice,
+  block-only .gitignore, byte-identical);
+  blank-state parenthetical now says "no
+  repo-kit hook"; the cmd_checks caution is
+  computed after both loops, so a
+  self-undone downgrade prints none.
+  Minor 4 is the ns-42 wording narrowing
+  above. Suite 743/21/8 vs the reconciled
+  725/21/8 baseline — delta is new cases
+  only (+18), the failure set is
+  byte-identical (the sandbox hook family);
+  check_pins exit 0. Fix packet follows
+  (base f209006).
+  CONFIRMATION (2026-12-08): the fix packet
+  (packet-20261208-143235-f209006-to-0c93448.md)
+  returned SAFE TO MERGE from the primary
+  reviewer. The reviewer withdrew Major 2
+  without qualification as their own error
+  (the expect_rc contract is 0-vs-non-zero;
+  the round's original numbers were citable
+  all along) and noted the exact-2 pinning
+  as a landed precision improvement. Majors
+  1 and 3 and Minors 1-5 verified fixed.
+  The ONLY open item in the round is the
+  Major 4 owner decision queued above.
+  MAJOR 4 RULED + IMPLEMENTED (2026-12-08):
+  the owner ruled option (a) — the fresh
+  packet reads the committed tree at HEAD,
+  the reviewer's recommendation.
+  assemble_fresh and its helpers (_load_adrs,
+  _check_lines) now source everything —
+  descriptor, PLAN.md, adr/, the codebase
+  map, the snapshot, check declarations,
+  planning documents — from the committed
+  tree at HEAD, via the same git show /
+  ls-tree reads the diff packets use; the
+  header gained an explicit Contents line
+  ("the committed tree at the commit above —
+  uncommitted working-tree changes are NOT
+  included"), and the working-tree reader
+  is gone. Discriminating cases: an
+  uncommitted PLAN.md edit is absent from
+  the packet and present once committed;
+  the two key cases FAIL against the
+  pre-fix code (proven by running the new
+  cases on the pre-fix tree). Suite
+  749/21/8 vs the 743/21/8 baseline
+  re-established this run at 714d669 —
+  delta +6, all of them the new cases; the
+  21-failure set is name-for-name identical
+  (the sandbox hook family); check_pins
+  exit 0. Next: a confirmation packet for
+  this item alone (base 0c93448), then the
+  close-out.
+  POST-CONFIRMATION NIT FOLDED (2026-12-08):
+  the reviewer's addendum flagged that the
+  planning-documents loop passed the
+  committed read straight to raw.rstrip()
+  with no None guard — a committed BINARY
+  blob under a root-level .md name reads
+  back as None (file_text_at) and crashed
+  assemble_fresh with AttributeError. The
+  reviewer called it non-blocking and
+  waived a packet for it. Fixed at close-out
+  per the owner's fix-first rule: the file
+  is routed to the packet's Not included
+  section, named with the reason (not text —
+  the committed file is binary), and the
+  caller's notes carry the omission too.
+  Discriminating suite case: a committed
+  binary BINDOC.md — the fresh packet
+  generates cleanly and names it; the
+  pre-fix code crashes on the same fixture
+  (proven directly). Suite 753/21/8 vs
+  749/21/8 — delta +4, all of them the new
+  case's assertions; the 21-failure set is
+  unchanged (the sandbox hook family);
+  check_pins exit 0.
+  ROUND COMPLETE (2026-12-08): close-out
+  commit 1c03152 — VERSION 0.5.1 with ALL
+  pin copies paired in the SAME commit
+  (RELEASING.md step 1; check_pins exit 0
+  after it). All four items built and
+  verified (ns-41, ns-42, ns-43, ns-44);
+  the review loop closed: round NEEDS
+  FIXES → fix pass SAFE TO MERGE → Major 4
+  ruled (a) by the owner, implemented, and
+  confirmed SAFE TO MERGE — the round is
+  reviewer-clean — and the post-confirmation
+  nit is folded above. Final suite 753/21/8
+  (the 21 the sandbox hook family;
+  CI-genuine on the owner's run).
+  Deliverable: repo-kit-v051.patch, the
+  diff 2e78aaa..HEAD, tree-verified against
+  the v0.5 tree the same way as v0.5,
+  stacked behind the owner's v0.5 apply —
+  which has NOT yet happened. His apply of
+  both rounds, the PRs, and the v0.5.1 tag
+  (finish-release) remain owner-side steps.
 
 ## Open decisions
 

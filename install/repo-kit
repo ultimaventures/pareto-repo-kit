@@ -1,232 +1,15 @@
 #!/usr/bin/env python3
-"""repo-kit — the repo-tooling installer. ONE entry point, thirteen jobs:
+"""repo-kit — the repo-tooling installer and front door.
 
-    repo-kit init  [--tooling PATH] [--remote URL] [--coderabbit] [REPO]
-        Scaffold a repo from the tooling templates: PLAN.md,
-        project.public.yaml, CONTRIBUTING.md, adr/ format files and the
-        thin caller workflows — copying ONLY what belongs in a project
-        repo — then merge the tooling block into .gitignore and install
-        the hooks. Existing project CONTENT files are never overwritten;
-        managed files (workflows) are only written when absent, so
-        re-running init is safe and reports what it skipped. When
-        the directory is not inside a git repository yet, init
-        creates one (`git init`, announced) — a new project should
-        not have to know git comes first; --remote adds that URL
-        as the origin remote when the repo has none (an existing
-        origin is never overwritten). Init exits NON-ZERO when
-        the hook could not be installed (a foreign hook in the
-        way, or no git repo could be made), with the remedy in
-        the closing message — success is the only 0.
-        With --coderabbit (ns-22), init ALSO seeds the optional
-        CodeRabbit extra: a comments-only `.coderabbit.yaml` plus
-        CODERABBIT-SETUP.md, the setup checklist that states the
-        training terms in plain words before any install step.
-        The toggle is scoped to PUBLIC repos: when `gh` can see
-        that the repo is private, the config is refused (the
-        checklist still seeds — it carries the paid private-repo
-        path); when visibility cannot be verified, both files
-        seed under a loud warning. Off unless asked for.
-
-    repo-kit hooks [--tooling PATH] [REPO]
-        Install/refresh .git/hooks/pre-push (the dispatcher). This is
-        also the "update" path for local checks: the dispatcher reads
-        the tooling checkout at push time, so new checks added to the
-        toolkit apply as soon as the tooling checkout is updated.
-
-    repo-kit uninstall [--tooling PATH] [REPO]
-        Remove what `repo-kit init` installed in THIS repo: the hook
-        (only when it is verifiably ours), the .gitignore block, the
-        override state, the per-repo disable list, and any seeded
-        workflow file still byte-identical to its template — and
-        report, by name, everything it deliberately leaves (a foreign
-        hook, edited files). A gating tool that cannot be cleanly
-        removed will be removed badly, so removal is a first-class
-        command.
-
-    repo-kit checks [--tooling PATH] [--off NAME] [--on NAME] [REPO]
-        Show or change this repo's disabled-check list (git config
-        repokit.disabled-checks). The personal-mode escape hatch: a
-        check that cannot run in someone's environment can be
-        switched off for THIS repo instead of locking them out of
-        pushing. An agent-mode (enforced) tooling checkout ignores
-        the list at push time, and says so.
-
-    repo-kit env [--tooling PATH] [--hooks-root DIR]
-        Environment report: the tooling checkout's mode (personal
-        or agent) and whether each external tool the checks call is
-        installed, with its version — a missing tool is reported as
-        the coverage gap it is. Designed to be callable from a dev
-        container's entrypoint: fast and idempotent. With
-        --hooks-root, also install/refresh hooks in every git repo
-        under that directory.
-
-    repo-kit setup [--tooling PATH] [--force] [answer flags]
-        Guided questionnaire that builds your private
-        patterns-relaxed.txt in the tooling checkout root (see "Your
-        pattern list" in the tooling README). Interactive prompts with
-        detected defaults (your OS username, home paths); every prompt
-        has a matching flag (--email, --domain, --handle, --name,
-        --age-key, --no-paths, --no-gmail, --no-tailnet) so the same
-        setup is scriptable and testable. Refuses to overwrite an
-        existing patterns-relaxed.txt without --force. Local checks
-        add an optional patterns-strict.txt in the same place on top
-        of it (a stricter, hand-kept list); BOTH lists are
-        local-only and never leave your machine (v0.4.9: the
-        pattern tier does not run in CI).
-        With a REPO argument (or --lang/--adopt), setup ALSO runs
-        the defaults offer for that repo (ns-29 re-scope): for each
-        language the repo shows — or that you name — it installs
-        the ecosystem's standard formatter + linter + test runner
-        as filled, ready-to-use config, points the repo's
-        repo-kit.toml at them, and seeds four working example
-        tests; it can also adopt declarations the repo already has
-        (package.json scripts, Makefile targets) into
-        repo-kit.toml as pointers. Everything is additive — an
-        existing config is adopted or left, never overwritten.
-        Every prompt has a flag (--lang, --adopt, --no-defaults).
-        A plain interactive `repo-kit setup` in a terminal, run
-        inside a repo, chains into the offer for that repo after
-        the pattern interview.
-
-    repo-kit provision OWNER/REPO [--variant A|B] [--dry-run]
-        Apply the GitHub setup standard to a public repo through the
-        `gh` CLI / `gh api`: repository settings (squash-only merges,
-        auto-delete head branches, wiki/projects/discussions off unless
-        --keep-*), the free security stack (secret scanning + push
-        protection, Dependabot alerts + security updates, CodeQL
-        default setup, private vulnerability reporting), Actions
-        hardening (read-only default workflow token, approval for
-        first-time contributors' fork workflows), and the
-        `default-branch` ruleset from templates/rulesets/ (variant A:
-        solo, human-only repo, required approvals 0 — NOT for agentic
-        development: any write account, an agent or bot included,
-        merges with no human approval; variant B: an agent or outside
-        developer holds a write token — 1 approval + Code Owner review,
-        with --bypass-user-id putting the owner on the bypass list in
-        pull-request mode. Under either variant, never give an agent
-        a login that acts as you: it carries your admin rights and
-        can rewrite the ruleset itself). Provision sets NO repository secrets
-        (v0.4.9: the pattern tier is local-only and never runs in
-        CI, so there is nothing to upload). Finally, when
-        the repo contains a dashboard caller workflow (dashboard.yml
-        or self-dashboard.yml — i.e. `repo-kit init` seeded one, or
-        the tooling repo itself), Pages is created or switched to be
-        sourced from GitHub Actions via the Pages API (--skip-pages
-        opts out); repos without a dashboard workflow skip that step
-        with a note. Idempotent: an existing ruleset of the same name
-        is updated in place, never duplicated. --dry-run prints every
-        command and payload and executes nothing.
-
-    repo-kit override [REPO] [--minutes N]
-        Owner-only escape hatch for pattern-check false positives.
-        Interactive ONLY: it refuses non-interactive shells — a
-        deliberate speed bump that keeps agents and scripts from
-        granting one in the normal course of things (friction plus an
-        explicit human confirmation, not a security boundary: anything
-        running as the owner with write access to .git could forge or
-        bypass local checks entirely). Shows the
-        exact matches the check found — pattern text and matched
-        lines, which the check's own output never prints — and, on
-        the owner typing "override", writes a one-push allowance into
-        the repo's .git directory, bound to the exact commit set
-        scanned and approved (and its tip) and scoped to the
-        specific patterns approved, expiring after N minutes
-        (default 10, allowed 1–60). The check consumes it when the
-        pattern tier applies it and prints that it did; any other
-        commit set does not apply it.
-
-    repo-kit allow-oversize [--file PATH] [--instance NAME]
-                     [--minutes N] [--ceiling-mb N]
-        Supervisor-side: grant the pattern service's one-shot
-        oversize allowance (one scan up to N MiB, default 32,
-        within N minutes, default 10) by writing the allowance
-        record the service honours. Run it on the host when a
-        legitimate push exceeds the service's 1 MiB scan cap.
-
-    repo-kit enforce [on|off] [--profile full|security] [--url URL]
-                     [--yes]
-        Turn AGENT mode on or off for the tooling checkout (no
-        argument: report the current mode). Agent mode is the mode
-        for a containerized agent with its own identity: the gate
-        stops believing the shell and reads its configuration only
-        from supervisor-written files (hooks/enforced.marker is the
-        switch; hooks/enforced.env carries the profile and the
-        pattern-service coordinates). The service token is never
-        taken from the command line (argv leaks into ps output and
-        shell history): with --url it comes from
-        $REPOKIT_ENFORCE_TOKEN, a hidden prompt, or stdin.
-        Turning agent mode on for the checkout repo-kit itself
-        lives in — your own, on a personal machine — needs --yes:
-        your pushes from it would become agent-mode pushes. The
-        intended pattern is a separate checkout for the container
-        mount. Supervisors run this when building the agent's
-        environment; personal installs leave it off. See "Two
-        modes" in the README.
-
-    repo-kit pattern-service [--port N] [--host ADDR]
-        Run the host-side pattern service (tools/pattern_service.py)
-        in the foreground: it loads the tooling checkout's pattern
-        lists and answers scan requests from agent/container
-        checkouts whose environment carries the three variables it
-        prints at startup (REPOKIT_PATTERNS_URL, REPOKIT_PATTERNS_TOKEN,
-        REPOKIT_CHECK_PROFILE=security). The lists never leave this
-        machine; clients send commit text out and get tier names
-        back. A token is generated per run unless
-        REPOKIT_PATTERNS_TOKEN is already set. Default bind is
-        loopback; for container clients, work down the bind ladder
-        in the service's docstring (EXPOSURE) before 0.0.0.0.
-        Ctrl-C stops it.
-        Supervisors with their own lifecycle (devbox's dev-agent)
-        may instead run tools/pattern_service.py directly with the
-        REPOKIT_PATTERN_* environment it documents.
-
-    repo-kit packet [packet options]
-        Build a review packet (tools/review_packet.py): one
-        self-contained markdown file covering a commit range — commit
-        list, per-commit stats, diff, full changed-file texts — ready
-        to hand to any reviewer. Packets land in the repo's
-        review/packets/ folder (local-only, kept out of commits by
-        review/.gitignore; reviewer feedback goes in review/feedback/).
-        The tool remembers the last 10 packet endpoints in .git:
-        --history lists them, --rollback N rewinds the memory N packets
-        (for a packet generated but never sent), --reset clears it,
-        --base REF starts one packet at a custom ref. Every packet is
-        pattern-scanned before it is written, copied or recorded,
-        and refused on a match (v0.4.8 fix pass, secondary review
-        item 12).
-        The plain-language front end (ns-27) needs no hashes: the
-        remembered top of the stack is the BASE REVIEW PACKET —
-        --show-base says what it is, --set-base N|REF sets it,
-        --list-commits lists recent commits numbered by headline,
-        --from N|REF starts a packet at a chosen commit, --pick
-        asks on the terminal. A first-ever run with no base set
-        refuses in plain language rather than silently covering
-        only the last commit. Packets are size-aware: when the
-        full packet cannot fit everything in the budget, the
-        front end produces an INDEX packet instead (commit list,
-        stats, changed-file tree, agent-produced summaries —
-        labeled as such; it always fits), and --expand PATH
-        delivers named files in full. --full pins the classic
-        shape; --base keeps it unasked. All packet
-        options pass through: `repo-kit packet --help` shows them.
-
-    repo-kit map [REPO] [--ref REF] [--budget N]
-        (Re)generate the repo's codebase map (ns-28) at
-        dev-resources/codebase-map.md: the file tree, a per-folder
-        map of top-level functions/classes/exports, and a
-        per-folder dependency sketch — generated from the
-        COMMITTED tree at --ref (default HEAD), stamped with the
-        commit it describes, deterministic (regenerating on an
-        unchanged tree rewrites nothing). The map is committed
-        into the repo so every agent and human who opens it finds
-        a current map of what exists; the pre-push review report
-        notes it loudly when the stamp goes stale. The map is a
-        regex-based discovery aid, labeled approximate on its
-        face — never a gate: no check runs it and a stale map
-        never blocks a push.
-
---tooling names a local tooling checkout; templates come from the
-local tooling checkout (templates/ + install/ + hooks/).
+Bare `repo-kit` prints a read-only status checklist; `repo-kit
+setup` is the full setup door (person, repo, hosted); the power
+commands are listed by `repo-kit --help`. The command table
+lives in ONE place — the REGISTRY near the end of this file —
+from which the argparse subparsers and the curated --help text
+are both generated, and every command's --help ends with a
+State line naming where its state lives. Per-command detail
+lives beside each command's own cmd_* function; the packet
+command's options live in tools/review_packet.py.
 """
 
 import argparse
@@ -329,7 +112,13 @@ def merge_gitignore(tooling, repo):
     if BLOCK_BEGIN in existing and BLOCK_END in existing:
         head, _, rest = existing.partition(BLOCK_BEGIN)
         _, _, tail = rest.partition(BLOCK_END)
-        merged = head.rstrip("\n") + "\n\n" + block + \
+        # An empty head (the file is ONLY the block) takes no
+        # separator: the old code prepended "\n\n" anyway, so
+        # the first re-run of init rewrote a .gitignore it had
+        # created itself — init must be byte-stable on re-run
+        # (ns-42: setup's detect-and-fill relies on it).
+        merged = ((head.rstrip("\n") + "\n\n")
+                  if head.strip() else "") + block + \
             (("\n" + tail) if tail.strip("\n") else "\n")
         action = "refreshed tooling block in"
     elif existing.strip():
@@ -529,16 +318,258 @@ def _load_patterns_tagged(paths):
     return pats
 
 
+def _git_out(repo, *a):
+    proc = subprocess.run(["git", "-C", repo, *a],
+                          capture_output=True, text=True)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def cmd_status(tooling, repo_dir=None):
+    """Bare `repo-kit` (ns-42): the READ-ONLY status surface.
+
+    A live-computed checklist across the three scopes — person/
+    machine (the tooling checkout THIS invocation runs from,
+    named by path), repo, hosted — that changes nothing, never
+    prompts, and exits 0 for every reportable state, including
+    not-a-repo (one guidance line) and unconfigured (a blank,
+    top-level-only checklist with a neutral header). The only
+    non-zero exit is a real error: a repo-kit.toml it cannot
+    parse. Hosted state is never probed here (no gh, no
+    network): the hosted lines say "not checked" and why.
+    Presence is not correctness: a hook or pattern list that
+    exists is "found", never "verified" — whether the hook
+    fires and what the list contains are not checked. Every
+    line names its store: the route to change a line is
+    `repo-kit setup` or the named file edit, nothing else.
+    """
+    where = os.path.abspath(repo_dir or ".")
+    pattern_path = os.path.join(tooling, "patterns-relaxed.txt")
+    pattern_present = os.path.exists(pattern_path)
+    top = _git_out(where, "rev-parse", "--show-toplevel")
+    if top is None:
+        print("repo-kit: not inside a git repository — nothing "
+              "to report here. Run `repo-kit setup` in a project "
+              "directory to start (it creates the repo if "
+              "needed); `repo-kit --help` lists every command.")
+        return 0
+    repo = top
+    # A corrupt repo-kit.toml is a real error, not a state to
+    # report around: the gate reads this file, so a status
+    # surface that shrugged at it would be lying by omission.
+    decls, sets, error = {}, [], None
+    if defaults_offer is not None:
+        decls, sets, error = defaults_offer.read_toml_state(repo)
+        if error is not None:
+            say(f"repo-kit.toml {error} — fix or remove "
+                f"{os.path.join(repo, 'repo-kit.toml')}, then "
+                "re-run. (Status changes nothing; it is only "
+                "reporting that this file cannot be parsed.)")
+            return 1
+    elif os.path.exists(os.path.join(repo, "repo-kit.toml")):
+        decls = {"(unread)": ""}
+    git_dir = _git_dir(repo)
+    hook_path = os.path.join(git_dir, "hooks", "pre-push") \
+        if git_dir else None
+    hook_state = "absent"
+    if hook_path and os.path.exists(hook_path):
+        text = open(hook_path, encoding="utf-8",
+                    errors="replace").read()
+        hook_state = "ours" if "repo-tooling pre-push " \
+            "dispatcher" in text else "foreign"
+    seeded = [rel for rel in CONTENT_FILES + ADR_FILES
+              if os.path.exists(os.path.join(repo, rel))]
+    toml_present = os.path.exists(
+        os.path.join(repo, "repo-kit.toml"))
+    cr_present = os.path.exists(
+        os.path.join(repo, ".coderabbit.yaml"))
+    configured = bool(pattern_present or hook_state == "ours"
+                      or seeded or toml_present or cr_present)
+    if not configured:
+        print("repo-kit status — nothing here yet.")
+        print(f"  Tooling checkout: {tooling}")
+        print("  [not done] person/machine: no pattern list in "
+              "the tooling checkout, and no kit installed in "
+              "this repo")
+        print(f"  [not done] repo: {repo} — repo-kit is not "
+              "installed here (no repo-kit hook, no seeded "
+              "files, no repo-kit.toml)")
+        print("  [not checked] hosted: not checked — nothing "
+              "is set up yet")
+        print()
+        print("Run `repo-kit setup` to start.")
+        print("Run `repo-kit --help` for the full command list.")
+        return 0
+    print("repo-kit status — where things stand (read-only; "
+          "nothing was changed).")
+    print(f"Person / machine — tooling checkout: {tooling}")
+    if pattern_present:
+        print(f"  [found] pattern list: {pattern_path} — found "
+              "(its contents are not checked here); change it "
+              "with `repo-kit setup --force` or by editing "
+              "that file")
+    else:
+        print("  [not done] pattern list: no "
+              f"patterns-relaxed.txt in the tooling checkout "
+              f"(expected at {pattern_path}); run `repo-kit "
+              "setup` or create that file")
+    marker = os.path.join(tooling, "hooks", "enforced.marker")
+    if os.path.exists(marker):
+        print("  [found] tooling mode: AGENT "
+              f"(hooks/enforced.marker present in {tooling}; "
+              "change it with `repo-kit enforce off`)")
+    else:
+        print("  [found] tooling mode: personal (no "
+              "agent-mode marker in the tooling checkout; "
+              "change it with `repo-kit enforce on`)")
+    print(f"Repo — {repo}")
+    print("  [done] git repository: yes")
+    if hook_state == "ours":
+        print(f"  [found] pre-push hook: the repo-kit "
+              f"dispatcher is present at {hook_path} "
+              "(presence only — whether it fires on a push is "
+              "not checked); change it with `repo-kit hooks` "
+              "or `repo-kit setup`")
+    elif hook_state == "foreign":
+        print(f"  [found] pre-push hook: a hook is present at "
+              f"{hook_path} but it is NOT the repo-kit "
+              "dispatcher — pushes from this repo are not "
+              "gated by repo-kit; `repo-kit setup` will not "
+              "overwrite it (merge it by hand, or move it "
+              "aside and re-run setup)")
+    else:
+        print("  [not done] pre-push hook: none at "
+              f"{hook_path}; run `repo-kit setup` or "
+              "`repo-kit hooks`")
+    if seeded:
+        print("  [found] kit files seeded by init: "
+              + ", ".join(seeded)
+              + " (presence only — contents are yours and are "
+              "not checked)")
+    else:
+        print("  [not done] kit files: none of the files "
+              "`repo-kit init` seeds are present; run "
+              "`repo-kit setup` or `repo-kit init`")
+    if toml_present:
+        decl_txt = ", ".join(f"{k} = {v!r}"
+                             for k, v in decls.items()) \
+            if decls else "no commands declared"
+        sets_txt = ", ".join(sets) if sets else "none"
+        print(f"  [found] repo-kit.toml: "
+              f"{os.path.join(repo, 'repo-kit.toml')} — "
+              f"declares {decl_txt}; installed defaults "
+              f"sets: {sets_txt}; change it with `repo-kit "
+              "setup` or by editing that file")
+    else:
+        print("  [not done] repo-kit.toml: no "
+              f"{os.path.join(repo, 'repo-kit.toml')} — no "
+              "repo-declared checks and no defaults sets; run "
+              "`repo-kit setup` or create that file")
+    disabled = _disabled_checks(repo)
+    config_path = os.path.join(git_dir, "config") if git_dir \
+        else ".git/config"
+    if disabled:
+        print("  [found] disabled checks: "
+              + ", ".join(disabled)
+              + f" (git config repokit.disabled-checks in "
+              f"{config_path}; change with `repo-kit checks "
+              "--on NAME` or by editing that key)")
+    else:
+        print("  [done] disabled checks: none (no "
+              "repokit.disabled-checks key in "
+              f"{config_path}; change with `repo-kit checks "
+              "--off NAME`)")
+    advisory = _advisory_checks(repo)
+    if advisory:
+        print("  [found] advisory checks: "
+              + ", ".join(advisory)
+              + " (these run and report, but a failure does "
+              "not stop a push; git config "
+              f"repokit.advisory-checks in {config_path}; "
+              "change with `repo-kit checks --blocking NAME` "
+              "or by editing that key)")
+    if defaults_offer is not None:
+        declines = defaults_offer.read_declines(repo)
+        if declines:
+            print("  [found] declined adoptions: "
+                  + ", ".join(declines)
+                  + " (git config repokit.declined-adoptions "
+                  f"in {config_path}; `repo-kit setup` can "
+                  "still adopt them)")
+    if cr_present:
+        print("  [found] CodeRabbit config: .coderabbit.yaml "
+              "is present (config only — whether the "
+              "CodeRabbit GitHub App is installed on the "
+              "hosted repo is not checked; repo-kit cannot "
+              "check it)")
+    else:
+        print("  [not done] CodeRabbit config: no "
+              ".coderabbit.yaml (optional — the hosted "
+              "section of `repo-kit setup` offers it for "
+              "public repos)")
+    print("Hosted")
+    origin = _origin_url(repo)
+    if origin:
+        print(f"  [found] origin remote: {origin} (git config "
+              f"remote.origin.url in {config_path})")
+    else:
+        print("  [not done] origin remote: none — there is "
+              "no hosted repo yet (add one with `git remote "
+              "add origin <url>`)")
+    print("  [not checked] hosted provisioning (repository "
+          "settings, ruleset, Pages): bare status never calls "
+          "gh or the network, so this is not checked here — "
+          "the hosted section of `repo-kit setup` checks it, "
+          "and `repo-kit provision --dry-run` shows what "
+          "provision would apply. A ruleset being present "
+          "would be reported as present, never as 'this repo "
+          "is protected'.")
+    print()
+    print("Run `repo-kit setup` to change any of this.")
+    print("Run `repo-kit --help` for the full command list.")
+    return 0
+
+
+def _kit_installed(repo):
+    """True when init's gate is in place in REPO: the pre-push
+    hook exists and is verifiably the repo-kit dispatcher.
+    (Seeded content files are copy-if-absent by design, so the
+    hook is the install marker that matters.)"""
+    git_dir = _git_dir(repo)
+    if git_dir is None:
+        return False
+    hook = os.path.join(git_dir, "hooks", "pre-push")
+    if not os.path.exists(hook):
+        return False
+    return "repo-tooling pre-push dispatcher" in open(
+        hook, encoding="utf-8", errors="replace").read()
+
+
 def cmd_setup(tooling, args):
-    """Setup's two interviews. The pattern-list interview is
-    the original (below, _setup_patterns). The DEFAULTS OFFER
-    (ns-29 re-scope, owner 2026-12-07) is the per-repo half:
-    it runs when the invocation names a repo — a positional
-    REPO, --lang or --adopt — and, for a plain interactive
-    run in a terminal inside a repo, chains after a
-    successful pattern interview (the re-ask rule: the
-    offer is presented on every setup run; scripted runs —
-    any flag, a pipe, CI — never chain)."""
+    """Setup (ns-42): the full door, in three scopes.
+
+    The SCRIPTED paths keep their established behaviour
+    exactly: any pattern-answer flag, --lang or --adopt routes
+    to the original two interviews (_cmd_setup_legacy) —
+    scripted runs never chain into new prompts. Everything
+    else is the DOOR (_cmd_setup_door): detect-and-fill over
+    person, repo and (separately, last) hosted scopes, opening
+    and closing with the same fixed checklist bare `repo-kit`
+    prints."""
+    if args.lang or args.adopt or _pattern_answers_given(args):
+        return _cmd_setup_legacy(tooling, args)
+    return _cmd_setup_door(tooling, args)
+
+
+def _cmd_setup_legacy(tooling, args):
+    """Setup's original two interviews. The pattern-list
+    interview is _setup_patterns. The DEFAULTS OFFER (ns-29
+    re-scope) is the per-repo half: it runs when the
+    invocation names a repo — a positional REPO, --lang or
+    --adopt — and, for a plain interactive run in a terminal
+    inside a repo, chains after a successful pattern
+    interview (the re-ask rule: the offer is presented on
+    every setup run; scripted runs — any flag, a pipe, CI —
+    never chain)."""
     if args.repo is not None or args.lang or args.adopt:
         rc = _cmd_defaults_offer(os.path.abspath(args.repo or "."),
                                  args)
@@ -558,6 +589,266 @@ def cmd_setup(tooling, args):
             if orc != 0:
                 return orc
     return rc
+
+
+def _cmd_setup_door(tooling, args):
+    """The detect-and-fill door. Person scope: the pattern
+    interview runs only when the tooling checkout has no
+    pattern list (present = skip; changing it stays --force /
+    editing the file). Repo scope (a named repo, or an
+    interactive run): not a git repo -> init's git-init step;
+    kit not installed -> init's scaffolding + hook; then the
+    defaults offer, whose re-ask rule is unchanged (presented
+    on every setup run with current state shown). Hosted
+    scope: the separated section at the end (_setup_hosted).
+    The run opens and closes with the status checklist; the
+    closing teaches resumability."""
+    repo = os.path.abspath(args.repo or ".")
+    interactive = sys.stdin.isatty()
+    print("repo-kit setup — opening checklist:")
+    src = cmd_status(tooling, repo_dir=repo)
+    if src != 0:
+        return src
+    print()
+    notes = []
+    rc = 0
+    if not args.hosted_only:
+        pattern_path = os.path.join(tooling,
+                                    "patterns-relaxed.txt")
+        if args.force or not os.path.exists(pattern_path):
+            prc = _setup_patterns(tooling, args)
+            if prc != 0:
+                return prc
+        else:
+            say("pattern list: already present at "
+                f"{pattern_path} — skipped (person answers "
+                "are never re-asked; edit that file, or "
+                "re-run with --force to replace it)")
+        if args.repo is not None or interactive:
+            if not _kit_installed(repo):
+                irc = cmd_init(tooling, repo)
+                if irc != 0:
+                    return irc
+            else:
+                say("kit: already installed in this repo "
+                    "(the pre-push hook is the repo-kit "
+                    "dispatcher) — scaffolding skipped")
+            if args.no_defaults:
+                say("defaults offer skipped (--no-defaults)")
+            else:
+                orc = _cmd_defaults_offer(repo, args)
+                if orc != 0:
+                    return orc
+        else:
+            notes.append(
+                "repo scope: not run — no repo was named and "
+                "this is not an interactive run; run "
+                "`repo-kit setup .` inside a repo for the "
+                "per-repo questions")
+    if args.local_only:
+        notes.append("hosted: skipped (--local-only)")
+    else:
+        hrc, hnotes = _setup_hosted(tooling, repo, args,
+                                    interactive)
+        notes += hnotes
+        if hrc != 0:
+            rc = hrc
+    print()
+    print("repo-kit setup — closing checklist:")
+    cmd_status(tooling, repo_dir=repo)
+    for note in notes:
+        print(f"  Note: {note}")
+    print("  Run `repo-kit setup` again any time — it picks "
+          "up what's still open.")
+    return rc
+
+
+def _setup_coderabbit(tooling, repo, args, interactive):
+    """The CodeRabbit fold-in (ns-42(a)): offered inside
+    setup's hosted section, reusing the ns-22 seeding
+    (_seed_coderabbit). PUBLIC -> one short screen (optional
+    PR reviewer, comments-only config, the training terms in
+    plain words, the Learnings opt-out as a SEPARATE switch
+    that does not change the OSS training carve-out), then
+    "Enable CodeRabbit? [y/N]", default No. PRIVATE -> no
+    recommendation; the paid path as information only.
+    UNKNOWN visibility -> warn, never assume public. On yes:
+    seed config + checklist, then print the one manual step
+    (the GitHub App install — the kit cannot do it, and
+    nothing here claims it is verified)."""
+    if os.path.exists(os.path.join(repo, ".coderabbit.yaml")):
+        say("CodeRabbit: .coderabbit.yaml already present — "
+            "skipped. (Whether the CodeRabbit GitHub App is "
+            "installed on the hosted repo is not checked — "
+            "repo-kit cannot check it; the manual step is in "
+            "CODERABBIT-SETUP.md.)")
+        return
+    if args.no_coderabbit:
+        say("CodeRabbit: skipped (--no-coderabbit)")
+        return
+    vis = _repo_visibility(repo)
+    if vis == "private":
+        print("CodeRabbit: this repo is PRIVATE (`gh` "
+              "reports it), so there is no recommendation "
+              "here — the free tier covers public repos only. "
+              "As information only: a paid CodeRabbit plan "
+              "covers private repos, and per CodeRabbit's "
+              "privacy policy private-repo code is not used "
+              "for training (the Learnings storage below "
+              "still applies unless opted out). The paid "
+              "path, with the same comments-only config, is "
+              "in templates/CODERABBIT-SETUP.md in the "
+              "tooling checkout. Nothing was seeded.")
+        return
+    if vis == "public":
+        print("CodeRabbit — an optional hosted PR reviewer "
+              "(this repo is public, which the free tier "
+              "covers):")
+    else:
+        print("CodeRabbit — WARNING: repo-kit could not "
+              "verify whether this repo is public (no GitHub "
+              "origin remote, no `gh` on PATH, or the API "
+              "call failed), so nothing here assumes it is. "
+              "The free tier is for PUBLIC repos only:")
+    print("  - It reviews pull requests and posts comments; "
+          "the config repo-kit seeds is comments-only (every "
+          "writing feature off).")
+    print("  - Training terms, in plain words: CodeRabbit's "
+          "privacy policy says it uses open-source code to "
+          "train its systems (\"We use OSS to train our "
+          "systems\") — assume public code it reviews may "
+          "be used for training. That is the real price of "
+          "the free tier.")
+    print("  - Learnings are a SEPARATE switch: CodeRabbit "
+          "stores review interactions as embeddings "
+          "(\"Learnings\") unless you opt out; the seeded "
+          "config opts this repo out "
+          "(knowledge_base.opt_out: true). That opt-out "
+          "stops the stored Learnings — it does NOT change "
+          "the open-source training carve-out above.")
+    if args.coderabbit:
+        enable = True
+    elif interactive:
+        answer = _ask("Enable CodeRabbit? [y/N] ")
+        enable = (answer or "").lower() in ("y", "yes")
+    else:
+        say("CodeRabbit: not enabled — a non-interactive run "
+            "never answers a consent question; pass "
+            "--coderabbit to enable it, or answer in a "
+            "terminal")
+        return
+    if not enable:
+        say("CodeRabbit: not enabled (nothing seeded)")
+        return
+    _seed_coderabbit(tooling, repo)
+    say("CodeRabbit: ONE manual step remains, and repo-kit "
+        "cannot do it or verify it: install the CodeRabbit "
+        "GitHub App from https://github.com/apps/coderabbitai "
+        "and select ONLY this repo. Until that is done, the "
+        "seeded config does nothing.")
+
+
+def _setup_hosted(tooling, repo, args, interactive):
+    """Setup's hosted section (ns-42, owner-ruled): separated
+    and LAST, never interleaved with the local questions. It
+    states plainly what CI duplicates and what is genuinely
+    new, then offers what is missing. Provision stays the
+    engine — this section OFFERS and routes to cmd_provision;
+    it does not reimplement it. No remote / no gh /
+    uncheckable -> skipped with a note for the closing
+    checklist, never blocking, never a silent pass. Returns
+    (rc, notes)."""
+    notes = []
+    print()
+    print("=" * 64)
+    print("Hosted setup — CI on your hosted repo (optional, "
+          "and separate from everything above)")
+    print("  What CI DUPLICATES (the backstop):")
+    print("    - the local checks, re-run server-side on "
+          "every push and pull request — the same checks, "
+          "with released tooling, where a local hook cannot "
+          "be bypassed or forgotten")
+    print("  What is GENUINELY NEW on the hosted side:")
+    print("    - ruleset enforcement that cannot be "
+          "bypassed locally (branch rules on the hosted repo)")
+    print("    - checks on machines without the tooling "
+          "installed")
+    print("    - codebase-map refresh write-back")
+    print("    - the project dashboard (GitHub Pages)")
+    print("  Detection note: language/tooling detection "
+          "reads the LOCAL checkout only — inferring a tool "
+          "setup from arbitrary CI YAML is out of scope (a "
+          "known blind spot). Hosted checks cover repo "
+          "metadata + rulesets, NOT third-party App installs.")
+    if not args.no_coderabbit and (args.coderabbit or interactive):
+        _setup_coderabbit(tooling, repo, args, interactive)
+    origin = _origin_url(repo) if _git_dir(repo) else None
+    if not origin:
+        note = ("hosted: skipped — this repo has no origin "
+                "remote, so there is no hosted repo to set "
+                "up. Add one with `git remote add origin "
+                "<url>`, then run `repo-kit setup` again.")
+        say(note)
+        return 0, notes + [note]
+    if not shutil.which("gh"):
+        note = ("hosted: skipped — the GitHub CLI (`gh`) is "
+                "not on PATH, so the hosted repo cannot be "
+                "checked or provisioned from here. Install "
+                "gh, run `gh auth login`, then re-run setup.")
+        say(note)
+        return 0, notes + [note]
+    target = None
+    m = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)"
+                  r"(?:\.git)?$", origin.strip())
+    if m:
+        target = f"{m.group(1)}/{m.group(2)}"
+    if target is None:
+        note = ("hosted: skipped — the origin remote is not "
+                "a GitHub remote, and provision is GitHub-only.")
+        say(note)
+        return 0, notes + [note]
+    if args.no_ci:
+        note = "hosted: skipped (--no-ci)"
+        say(note)
+        return 0, notes + [note]
+    if args.ci:
+        want = True
+    elif interactive:
+        answer = _ask("Set up CI on your hosted repo? [y/N] ")
+        want = (answer or "").lower() in ("y", "yes")
+    else:
+        note = ("hosted: skipped — a non-interactive run "
+                "never chains into new prompts (pass --ci to "
+                "include the hosted section, or run setup in "
+                "a terminal)")
+        say(note)
+        return 0, notes + [note]
+    if not want:
+        note = ("hosted: not set up — you answered no. "
+                "`repo-kit provision` applies the standard "
+                "directly, any time.")
+        say(note)
+        return 0, notes + [note]
+    variant = args.variant
+    if variant is None:
+        variant = "A"
+        if interactive and not args.ci:
+            answer = _ask(
+                "Ruleset variant — A: solo, human-only repo "
+                "(default); B: an agent or outside developer "
+                "holds a write token. [A] ")
+            if (answer or "").strip().upper() in ("A", "B"):
+                variant = answer.strip().upper()
+    pargs = argparse.Namespace(
+        target=target, variant=variant, dry_run=False,
+        keep_wiki=False, keep_projects=False,
+        keep_discussions=False, required_check=[],
+        skip_pages=False, bypass_user_id=None)
+    say(f"applying the GitHub setup standard to {target} "
+        f"(ruleset variant {variant}) via `repo-kit "
+        "provision` — the hosted engine; setup only routes "
+        "to it:")
+    return cmd_provision(tooling, pargs), notes
 
 
 def _pattern_answers_given(args):
@@ -2031,6 +2322,43 @@ def _disabled_checks(repo):
     return current
 
 
+# The two per-check classes (ns-44): the BLOCKING class blocks
+# a push when it fails; the REPORT_FIRST tiers report their
+# findings and never block by the kit's own design. Advisory
+# is a downgrade of a blocking-class check only — a
+# report-first tier has nothing to downgrade, and promoting
+# one to blocking is out of scope.
+BLOCKING_CHECKS = ["patterns", "gitleaks", "hygiene",
+                   "shellcheck", "repo-checks", "osv-scanner"]
+REPORT_FIRST_CHECKS = ["duplication", "complexity"]
+# The secrets checks: downgrading one earns the caution line
+# at the moment of choice in cmd_checks.
+SECRETS_CHECKS = ["patterns", "gitleaks"]
+
+
+def _advisory_checks(repo):
+    out = subprocess.run(
+        ["git", "-C", repo, "config", "--get",
+         "repokit.advisory-checks"], capture_output=True, text=True)
+    if out.returncode != 0:
+        return []
+    current = []
+    for n in out.stdout.replace(",", " ").split():
+        c = _canon_check(n)
+        if c and c not in current:
+            current.append(c)
+    return current
+
+
+def _write_check_list(repo, key, current):
+    if current:
+        subprocess.run(["git", "-C", repo, "config", key,
+                        ",".join(current)], check=False)
+    else:
+        subprocess.run(["git", "-C", repo, "config", "--unset",
+                        key], check=False)
+
+
 def cmd_map(tooling, repo, args):
     """repo-kit map [REPO] [--ref REF] [--budget N] —
     (re)generate this repo's codebase map (ns-28) at
@@ -2085,23 +2413,47 @@ def cmd_map(tooling, repo, args):
 
 
 def cmd_checks(tooling, repo, args):
-    """repo-kit checks [--off NAME] [--on NAME] — show or change
-    this repo's disabled-check list (git config
-    repokit.disabled-checks). The escape hatch: a check that
-    cannot run in someone's environment can be switched off for
-    THIS repo instead of locking them out of pushing. The hook
-    honors the list only in voluntary installs — an enforced
-    install (hooks/enforced.marker in the tooling checkout)
-    ignores it, and says so at push time."""
+    """repo-kit checks [--off NAME] [--on NAME]
+    [--advisory NAME] [--blocking NAME] — show or change this
+    repo's disabled-check list (git config
+    repokit.disabled-checks) and advisory-check list (git
+    config repokit.advisory-checks, ns-44). The escape
+    hatches: a check that cannot run in someone's environment
+    can be switched off for THIS repo instead of locking them
+    out of pushing, and a blocking check that false-positives
+    can be downgraded to ADVISORY — it still runs and still
+    prints everything it finds, but its failure does not stop
+    the push, and the downgrade is recorded in the gate
+    report and verification stamp whenever it takes effect
+    (advisory-with-findings). Advisory is downgrade-only: the
+    report-first tiers (duplication, complexity) already
+    never block, so neither flag changes them. A check that
+    is both off and advisory does not run — off wins. The
+    hook honors both lists only in voluntary installs — an
+    enforced install (hooks/enforced.marker in the tooling
+    checkout) ignores them, and says so at push time."""
     if _git_dir(repo) is None:
         say("not a git repo — run this inside a repository")
         return 2
     current = _disabled_checks(repo)
+    advisory = _advisory_checks(repo)
     changed = False
-    for name in (args.off or []) + (args.on or []):
+    adv_changed = False
+    named = (args.off or []) + (args.on or []) \
+        + (args.advisory or []) + (args.blocking or [])
+    for name in named:
         if _canon_check(name) is None:
             say(f"unknown check '{name}' — known checks: "
                 + ", ".join(CANONICAL_CHECKS))
+            return 2
+    for name in (args.advisory or []) + (args.blocking or []):
+        c = _canon_check(name)
+        if c in REPORT_FIRST_CHECKS:
+            say(f"'{c}' is a report-first check — it already "
+                "runs, reports its findings, and never stops a "
+                "push, so there is nothing to downgrade; and "
+                "promoting a report-first check to blocking is "
+                "not supported. No change made.")
             return 2
     for name in args.off or []:
         c = _canon_check(name)
@@ -2113,22 +2465,54 @@ def cmd_checks(tooling, repo, args):
         if c in current:
             current.remove(c)
             changed = True
+    newly_advisory = []
+    for name in args.advisory or []:
+        c = _canon_check(name)
+        if c not in advisory:
+            advisory.append(c)
+            adv_changed = True
+            newly_advisory.append(c)
+    for name in args.blocking or []:
+        c = _canon_check(name)
+        if c in advisory:
+            advisory.remove(c)
+            adv_changed = True
     if changed:
-        if current:
-            subprocess.run(["git", "-C", repo, "config",
-                            "repokit.disabled-checks",
-                            ",".join(current)], check=False)
-        else:
-            subprocess.run(["git", "-C", repo, "config", "--unset",
-                            "repokit.disabled-checks"], check=False)
+        _write_check_list(repo, "repokit.disabled-checks",
+                          current)
+    if adv_changed:
+        _write_check_list(repo, "repokit.advisory-checks",
+                          advisory)
+    for c in newly_advisory:
+        if c in advisory and c in SECRETS_CHECKS:
+            say(f"caution: '{c}' is a secrets check — as "
+                "advisory it still runs and prints everything "
+                "it finds, but its failure will NOT stop a "
+                "push, so a real secret could be published "
+                "while the finding scrolls past; the downgrade "
+                "is recorded in the gate report and the "
+                "verification stamp on every push it affects.")
     for c in CANONICAL_CHECKS:
-        say(f"  {c}: {'DISABLED' if c in current else 'enabled'}")
+        if c in current:
+            line = f"  {c}: DISABLED"
+            if c in advisory:
+                line += (" (also advisory — off wins: the "
+                         "check does not run)")
+            say(line)
+        elif c in advisory:
+            say(f"  {c}: ADVISORY (runs and reports; a "
+                "failure does not stop the push)")
+        elif c in REPORT_FIRST_CHECKS:
+            say(f"  {c}: enabled (report-first — its "
+                "findings never stop a push)")
+        else:
+            say(f"  {c}: enabled")
     if os.path.exists(os.path.join(tooling, "hooks",
                                    "enforced.marker")):
         say("note: the tooling checkout is in AGENT mode "
-            "(hooks/enforced.marker) — this list is IGNORED at "
-            "push time there; it takes effect in personal "
-            "installs (`repo-kit enforce off`).")
+            "(hooks/enforced.marker) — these lists are "
+            "IGNORED at push time there; they take effect in "
+            "personal installs (`repo-kit enforce off`).")
     return 0
 
 
@@ -2138,7 +2522,8 @@ def cmd_uninstall(tooling, repo):
     will be removed badly, so this is a first-class command: it
     takes out the hook (only when it is verifiably ours), the
     .gitignore block, the override state (the common dir's copy
-    and any linked worktree's — item R), the disable list, and
+    and any linked worktree's — item R), the disable and
+    advisory lists, and
     any workflow file still byte-identical to its template (the
     seeded .coderabbit.yaml, ns-22, is treated the same way) —
     and it reports, by name, everything it deliberately
@@ -2207,6 +2592,13 @@ def cmd_uninstall(tooling, repo):
         subprocess.run(["git", "-C", repo, "config", "--unset",
                         "repokit.disabled-checks"], check=False)
         removed.append("this repo's disabled-checks list")
+    out = subprocess.run(["git", "-C", repo, "config", "--get",
+                          "repokit.advisory-checks"],
+                         capture_output=True, text=True)
+    if out.returncode == 0:
+        subprocess.run(["git", "-C", repo, "config", "--unset",
+                        "repokit.advisory-checks"], check=False)
+        removed.append("this repo's advisory-checks list")
     gi = os.path.join(repo, ".gitignore")
     if os.path.exists(gi):
         existing = open(gi, encoding="utf-8").read()
@@ -2730,44 +3122,47 @@ def cmd_packet_dispatch(rest):
     return proc.returncode
 
 
-def main(argv=None):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "packet":
-        return cmd_packet_dispatch(argv[1:])
-    default_tooling = os.path.dirname(os.path.dirname(
-        os.path.realpath(__file__)))
-    ap = argparse.ArgumentParser(
-        description=__doc__,
-        epilog="packet: build a review packet for a commit range — "
-               "run `repo-kit packet --help` for its options (it is "
-               "dispatched separately; its flags pass through).")
-    sub = ap.add_subparsers(dest="command", required=True,
-                            metavar="{init,hooks,uninstall,checks,"
-                                    "enforce,env,setup,provision,"
-                                    "override,pattern-service,"
-                                    "allow-oversize,packet,map}")
-    for name in ("init", "hooks", "uninstall"):
-        sp = sub.add_parser(name)
-        sp.add_argument("repo", nargs="?", default=".")
-        sp.add_argument("--tooling", default=default_tooling)
-        if name == "init":
-            sp.add_argument("--remote", default=None,
-                            help="add this URL as the repo's origin "
-                                 "remote (only when the repo has no "
-                                 "origin yet; an existing origin is "
-                                 "never overwritten)")
-            sp.add_argument("--coderabbit", action="store_true",
-                            help="also seed the optional CodeRabbit "
-                                 "extra (ns-22): a comments-only "
-                                 ".coderabbit.yaml plus the "
-                                 "CODERABBIT-SETUP.md checklist. "
-                                 "Scoped to public repos — refused "
-                                 "when `gh` reports the repo private, "
-                                 "seeded under a loud warning when "
-                                 "visibility cannot be verified")
-    sp = sub.add_parser("map")
+# ----------------------------------------------------------------
+# The command registry (ns-42): ONE table — name, handler,
+# one-line summary, group, State line — from which BOTH the
+# argparse subparsers AND the curated top-level --help text are
+# generated. The old shape (per-command prose hand-written in
+# the module docstring, pinned only for the job count) let the
+# prose drift silently from the parsers; the suite now asserts
+# registry, parsers and help agree. `packet` is the one entry
+# with no argparse subparser of its own: it is dispatched
+# before argparse (its flags pass through to
+# tools/review_packet.py), so its adder and runner are None
+# and main() routes it specially.
+# ----------------------------------------------------------------
+
+def _args_init(sp, dt):
     sp.add_argument("repo", nargs="?", default=".")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--tooling", default=dt)
+    sp.add_argument("--remote", default=None,
+                    help="add this URL as the repo's origin "
+                         "remote (only when the repo has no "
+                         "origin yet; an existing origin is "
+                         "never overwritten)")
+    sp.add_argument("--coderabbit", action="store_true",
+                    help="also seed the optional CodeRabbit "
+                         "extra (ns-22): a comments-only "
+                         ".coderabbit.yaml plus the "
+                         "CODERABBIT-SETUP.md checklist. "
+                         "Scoped to public repos — refused "
+                         "when `gh` reports the repo private, "
+                         "seeded under a loud warning when "
+                         "visibility cannot be verified")
+
+
+def _args_repo_only(sp, dt):
+    sp.add_argument("repo", nargs="?", default=".")
+    sp.add_argument("--tooling", default=dt)
+
+
+def _args_map(sp, dt):
+    sp.add_argument("repo", nargs="?", default=".")
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--ref", default="HEAD",
                     help="the ref to map (default HEAD; the map "
                          "describes the newest code commit at "
@@ -2777,29 +3172,45 @@ def main(argv=None):
                     if codebase_map else 65536,
                     help="character budget for the map "
                          "(default 65536)")
-    sp = sub.add_parser("checks")
+
+
+def _args_checks(sp, dt):
     sp.add_argument("repo", nargs="?", default=".")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--off", action="append", default=[],
                     help="disable a check for this repo (patterns, "
                          "gitleaks, hygiene, shellcheck, repo-checks, "
                          "osv-scanner, duplication, complexity)")
     sp.add_argument("--on", action="append", default=[],
                     help="re-enable a check for this repo")
-    sp = sub.add_parser("env")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--advisory", action="append", default=[],
+                    help="downgrade a blocking check for this repo "
+                         "to advisory: it still runs and reports, "
+                         "but a failure does not stop the push "
+                         "(recorded in the report and stamp)")
+    sp.add_argument("--blocking", action="append", default=[],
+                    help="remove a check's advisory downgrade for "
+                         "this repo, restoring it to blocking")
+
+
+def _args_env(sp, dt):
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--hooks-root",
                     help="install/refresh hooks in every git repo under "
                          "this directory (dev-container entrypoint use)")
-    sp = sub.add_parser("setup")
+
+
+def _args_setup(sp, dt):
     sp.add_argument("repo", nargs="?", default=None,
-                    help="also run the defaults offer for this "
-                         "repo (its language/tooling setup); "
-                         "without it, setup is the pattern-list "
-                         "interview, chaining into the offer "
-                         "only for an interactive run inside a "
-                         "repo")
-    sp.add_argument("--tooling", default=default_tooling)
+                    help="the repo the door sets up (default: "
+                         "the current directory, when it is a "
+                         "repo or an interactive run names one "
+                         "by being inside it); the door runs "
+                         "the pattern interview (person scope), "
+                         "init's scaffolding when the kit is "
+                         "missing, and the defaults offer for "
+                         "this repo")
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--force", action="store_true",
                     help="replace an existing patterns-relaxed.txt")
     sp.add_argument("--lang", action="append", default=[],
@@ -2817,6 +3228,34 @@ def main(argv=None):
     sp.add_argument("--no-defaults", action="store_true",
                     help="skip the defaults offer (pattern-"
                          "list interview only)")
+    sp.add_argument("--local-only", action="store_true",
+                    help="door: skip the hosted section "
+                         "(person + repo scopes only)")
+    sp.add_argument("--hosted-only", action="store_true",
+                    help="door: skip the person + repo scopes "
+                         "(hosted section only)")
+    sp.add_argument("--ci", action="store_true",
+                    help="door, hosted section: answer yes to "
+                         "'set up CI on your hosted repo?' "
+                         "without asking (runs provision)")
+    sp.add_argument("--no-ci", action="store_true",
+                    help="door, hosted section: answer no "
+                         "without asking")
+    sp.add_argument("--variant", choices=["A", "B"],
+                    default=None,
+                    help="door, hosted section: the ruleset "
+                         "variant provision applies (A = solo, "
+                         "human-only; B = an agent or outside "
+                         "developer holds a write token)")
+    sp.add_argument("--coderabbit", action="store_true",
+                    help="door, hosted section: answer yes to "
+                         "'Enable CodeRabbit?' without asking "
+                         "(the scripted equivalent of the "
+                         "prompt; `init --coderabbit` is the "
+                         "init-time equivalent)")
+    sp.add_argument("--no-coderabbit", action="store_true",
+                    help="door, hosted section: do not offer "
+                         "CodeRabbit")
     sp.add_argument("--email", action="append", default=[])
     sp.add_argument("--domain", action="append", default=[])
     sp.add_argument("--handle", action="append", default=[])
@@ -2825,9 +3264,11 @@ def main(argv=None):
     sp.add_argument("--no-gmail", action="store_true")
     sp.add_argument("--no-tailnet", action="store_true")
     sp.add_argument("--no-paths", action="store_true")
-    sp = sub.add_parser("override")
+
+
+def _args_override(sp, dt):
     sp.add_argument("repo", nargs="?", default=".")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--minutes", type=int, default=10,
                     help="allowance lifetime in minutes (default 10); "
                          "it also ends when the tier applies it, or "
@@ -2838,11 +3279,13 @@ def main(argv=None):
                          "200 per pattern) "
                          "(default: the first 5 per pattern, with "
                          "an in-flow offer to expand each)")
-    sp = sub.add_parser("enforce")
+
+
+def _args_enforce(sp, dt):
     sp.add_argument("state", nargs="?", choices=["on", "off"],
                     default=None,
                     help="on/off; omit to report the current mode")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--profile", default="security",
                     choices=["full", "security"],
                     help="check profile written for agent mode "
@@ -2855,8 +3298,10 @@ def main(argv=None):
                          "own pushes from it become agent-mode "
                          "pushes); not needed for a separate "
                          "container checkout")
-    sp = sub.add_parser("pattern-service")
-    sp.add_argument("--tooling", default=default_tooling)
+
+
+def _args_pattern_service(sp, dt):
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--port", type=int, default=18741,
                     help="listen port (default 18741)")
     sp.add_argument("--host", default="127.0.0.1",
@@ -2868,8 +3313,10 @@ def main(argv=None):
                          "environment / enforced.env (default: "
                          "host.docker.internal for a loopback or "
                          "0.0.0.0 bind, else the bind address)")
-    sp = sub.add_parser("allow-oversize")
-    sp.add_argument("--tooling", default=default_tooling)
+
+
+def _args_allow_oversize(sp, dt):
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--file", default=None,
                     help="allowance record path (default: "
                          "$REPOKIT_PATTERN_ALLOWANCE_FILE — the "
@@ -2887,12 +3334,14 @@ def main(argv=None):
                     help="largest scan the allowance covers, in "
                          "MiB (default 32 — the figure the "
                          "check's own error message promises)")
-    sp = sub.add_parser("provision")
+
+
+def _args_provision(sp, dt):
     sp.add_argument("target", nargs="?", default=None,
                     help="OWNER/REPO of the GitHub repo to bring up to "
                          "the setup standard (default: inferred from "
                          "the current directory's git origin remote)")
-    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--tooling", default=dt)
     sp.add_argument("--variant", choices=["A", "B"], default="A",
                     help="ruleset variant: A = solo repo, no agent or "
                          "outside developer holds a write token "
@@ -2921,39 +3370,202 @@ def main(argv=None):
                          "ruleset bypass list (pull-request mode, per "
                          "the standard); default: resolved "
                          "automatically from the authenticated gh user")
+
+
+def _run_hooks(tooling, args):
+    install_hooks(tooling, os.path.abspath(args.repo))
+    return 0
+
+
+REGISTRY = [
+    {"name": "setup", "group": "Everyday",
+     "summary": "the full setup door — pattern list, this repo, "
+                "hosted CI; fills what is missing, skips what is done",
+     "state": "your pattern list in the tooling checkout "
+              "(patterns-relaxed.txt, plus an optional hand-kept "
+              "patterns-strict.txt beside it); per-repo answers in "
+              "the repo's repo-kit.toml and in git config repokit.* "
+              "keys in the repo's .git/config",
+     "add_args": _args_setup,
+     "run": lambda t, a: cmd_setup(t, a)},
+    {"name": "init", "group": "Set up a repo",
+     "summary": "scaffold a repo from the templates and install "
+                "the pre-push hook",
+     "state": "the seeded files in the repo (PLAN.md, "
+              "project.public.yaml, CONTRIBUTING.md, adr/, "
+              ".github/workflows/, review/) and the hook at "
+              ".git/hooks/pre-push in the repo; no other state",
+     "add_args": _args_init,
+     "run": lambda t, a: cmd_init(t, os.path.abspath(a.repo),
+                                  remote=a.remote,
+                                  coderabbit=a.coderabbit)},
+    {"name": "hooks", "group": "Set up a repo",
+     "summary": "install/refresh the pre-push hook in a repo",
+     "state": "the hook file at .git/hooks/pre-push in the repo "
+              "(it reads the tooling checkout at push time); no "
+              "other state",
+     "add_args": _args_repo_only, "run": _run_hooks},
+    {"name": "uninstall", "group": "Set up a repo",
+     "summary": "remove what init installed in a repo, naming "
+                "what it deliberately leaves",
+     "state": "no state of its own — it removes init's state "
+              "(the hook, the .gitignore block, and the override "
+              "and disabled-check state under the repo's .git/)",
+     "add_args": _args_repo_only,
+     "run": lambda t, a: cmd_uninstall(t, os.path.abspath(a.repo))},
+    {"name": "checks", "group": "Set up a repo",
+     "summary": "show or change this repo's disabled-check and "
+                "advisory-check lists",
+     "state": "git config repokit.disabled-checks and "
+              "repokit.advisory-checks in the repo's .git/config",
+     "add_args": _args_checks,
+     "run": lambda t, a: cmd_checks(t, os.path.abspath(a.repo), a)},
+    {"name": "env", "group": "Set up a repo",
+     "summary": "report the tooling checkout's mode and whether "
+                "the external tools the checks call are installed",
+     "state": "none — env only reports (with --hooks-root it "
+              "refreshes hooks, whose state is each repo's "
+              ".git/hooks/pre-push)",
+     "add_args": _args_env,
+     "run": lambda t, a: cmd_env(t, a)},
+    {"name": "map", "group": "Set up a repo",
+     "summary": "(re)generate the repo's codebase map",
+     "state": "dev-resources/codebase-map.md in the repo "
+              "(committed into it); no other state",
+     "add_args": _args_map,
+     "run": lambda t, a: cmd_map(t, os.path.abspath(a.repo), a)},
+    {"name": "provision", "group": "Hosted",
+     "summary": "apply the GitHub setup standard to a hosted "
+                "repo through the gh CLI",
+     "state": "the hosted repo's GitHub settings and its "
+              "'default-branch' ruleset, set through gh; nothing "
+              "is stored locally",
+     "add_args": _args_provision,
+     "run": lambda t, a: cmd_provision(t, a)},
+    {"name": "packet", "group": "Review",
+     "summary": "build a review packet for a commit range — "
+                "run `repo-kit packet --help` for its options",
+     "state": ".git/repo-kit-packet-state.json in the repo (the "
+              "last review point and the packet history) and the "
+              "packets under review/packets/ in the repo",
+     "add_args": None, "run": None},
+    {"name": "override", "group": "Gate & supervisor",
+     "summary": "grant a one-push owner override for pattern "
+                "false positives (interactive only)",
+     "state": ".git/repokit-override.json in the repo (a "
+              "one-push allowance, consumed on use or on expiry)",
+     "add_args": _args_override,
+     "run": lambda t, a: cmd_override(t, a)},
+    {"name": "enforce", "group": "Gate & supervisor",
+     "summary": "turn agent mode on or off for the tooling "
+                "checkout, or report the current mode",
+     "state": "hooks/enforced.marker and hooks/enforced.env in "
+              "the tooling checkout",
+     "add_args": _args_enforce,
+     "run": lambda t, a: cmd_enforce(t, a)},
+    {"name": "pattern-service", "group": "Gate & supervisor",
+     "summary": "run the host-side pattern service in the "
+                "foreground",
+     "state": "none kept — a token is generated per run unless "
+              "REPOKIT_PATTERNS_TOKEN is set; in agent mode the "
+              "run's coordinates are written into the tooling "
+              "checkout's hooks/enforced.env",
+     "add_args": _args_pattern_service,
+     "run": lambda t, a: cmd_pattern_service(t, a)},
+    {"name": "allow-oversize", "group": "Gate & supervisor",
+     "summary": "grant the pattern service's one-shot oversize "
+                "allowance (supervisor-side)",
+     "state": "the allowance record at --file (default "
+              "$REPOKIT_PATTERN_ALLOWANCE_FILE), consumed by "
+              "the service on the scan it covers",
+     "add_args": _args_allow_oversize,
+     "run": lambda t, a: cmd_allow_oversize(t, a)},
+]
+
+REGISTRY_BY_NAME = {e["name"]: e for e in REGISTRY}
+# Help-group order (registry order within each group).
+REGISTRY_GROUPS = ["Everyday", "Set up a repo", "Hosted",
+                   "Review", "Gate & supervisor"]
+
+
+def curated_help():
+    """The curated top-level --help text (ns-42): what repo-kit
+    is in two lines, the two everyday surfaces, the power
+    commands grouped with one line each, and examples. Built
+    from REGISTRY so it cannot name a command the parsers do
+    not have (the suite asserts the agreement both ways)."""
+    lines = [
+        "repo-kit — local pre-push checks and a setup standard "
+        "for your repos.",
+        "One tooling checkout serves every repo you point it at.",
+        "",
+        "Everyday:",
+        "  repo-kit          read-only status — where things "
+        "stand (changes nothing, never prompts)",
+        "  repo-kit setup    the full setup door — fills what "
+        "is missing, asks the rest",
+        "",
+        "Power commands:",
+    ]
+    width = max(len(e["name"]) for e in REGISTRY)
+    for group in REGISTRY_GROUPS:
+        if group == "Everyday":
+            continue
+        lines.append(f"  {group}:")
+        for e in REGISTRY:
+            if e["group"] == group:
+                lines.append(f"    {e['name']:<{width}}  "
+                             f"{e['summary']}")
+    lines += [
+        "",
+        "Examples:",
+        "  repo-kit                       # where do I stand?",
+        "  repo-kit setup                 # set up / change answers",
+        "  repo-kit packet --help         # the packet tool's options",
+        "",
+        "Per-command --help is the full reference; every "
+        "command's --help ends",
+        "with a State line naming where that command's state lives.",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "packet":
+        return cmd_packet_dispatch(argv[1:])
+    if argv in (["--help"], ["-h"]):
+        print(curated_help())
+        return 0
+    default_tooling = os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__)))
+    ap = argparse.ArgumentParser(
+        prog="repo-kit",
+        description="repo-kit — local pre-push checks and a "
+                    "setup standard for your repos. Run "
+                    "`repo-kit --help` for the curated command "
+                    "list; run bare `repo-kit` for read-only "
+                    "status.")
+    sub = ap.add_subparsers(dest="command", required=False,
+                            metavar="{"
+                            + ",".join(e["name"] for e in REGISTRY)
+                            + "}")
+    for entry in REGISTRY:
+        if entry["add_args"] is None:
+            continue  # packet: dispatched before argparse
+        sp = sub.add_parser(entry["name"],
+                            description=entry["summary"],
+                            epilog="State: " + entry["state"] + ".")
+        entry["add_args"](sp, default_tooling)
     args = ap.parse_args(argv)
+    if args.command is None:
+        # Bare `repo-kit` (ns-42): the read-only status surface.
+        return cmd_status(default_tooling)
     tooling = os.path.abspath(args.tooling)
     if not os.path.isdir(os.path.join(tooling, "templates")):
         say(f"tooling checkout not found at {tooling}")
         return 2
-    if args.command == "setup":
-        return cmd_setup(tooling, args)
-    if args.command == "env":
-        return cmd_env(tooling, args)
-    if args.command == "provision":
-        return cmd_provision(tooling, args)
-    if args.command == "override":
-        return cmd_override(tooling, args)
-    if args.command == "pattern-service":
-        return cmd_pattern_service(tooling, args)
-    if args.command == "allow-oversize":
-        return cmd_allow_oversize(tooling, args)
-    if args.command == "enforce":
-        return cmd_enforce(tooling, args)
-    if args.command == "packet":  # unreachable: handled in main()
-        return 2
-    if args.command == "uninstall":
-        return cmd_uninstall(tooling, os.path.abspath(args.repo))
-    if args.command == "checks":
-        return cmd_checks(tooling, os.path.abspath(args.repo), args)
-    if args.command == "map":
-        return cmd_map(tooling, os.path.abspath(args.repo), args)
-    repo = os.path.abspath(args.repo)
-    if args.command == "init":
-        return cmd_init(tooling, repo, remote=args.remote,
-                        coderabbit=args.coderabbit)
-    install_hooks(tooling, repo)
-    return 0
+    return REGISTRY_BY_NAME[args.command]["run"](tooling, args)
 
 
 if __name__ == "__main__":

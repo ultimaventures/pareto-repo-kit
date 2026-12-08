@@ -24,7 +24,7 @@ on:
         # gate code (this sat at v0.1.0 through three releases —
         # v0.4.2, reviewer round 2 item 4). Callers should pin
         # explicitly; bump this default with each release.
-        default: "v0.5.0"
+        default: "v0.5.1"
 
 permissions:
   contents: read

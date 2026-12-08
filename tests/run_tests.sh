@@ -9,7 +9,7 @@
 # Sections: patterns firstpush worktree override agent service
 #           packet packetux setup units dashboard merges pins
 #           fixpass orchestration defaults osv duplication
-#           complexity report map coderabbit
+#           complexity report map coderabbit frontdoor advisory
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -44,6 +44,12 @@ bad()  { FAIL=$((FAIL+1)); FAILED_CASES="$FAILED_CASES $1"; echo "FAIL - $1"; }
 skip() { SKIP=$((SKIP+1)); echo "skip - $1"; }
 # expect_rc <want:0|1> <case> <rc>
 expect_rc() { if [ "$1" = "0" ] && [ "$3" -eq 0 ]; then ok "$2"; elif [ "$1" = "1" ] && [ "$3" -ne 0 ]; then ok "$2"; else bad "$2 (rc=$3, wanted $1)"; fi }
+# expect_rc_exact <want> <case> <rc> — like expect_rc, but the
+# code must match EXACTLY (v0.5.1 fix pass, Major 2: the plain
+# refusal paths of the dispatcher and the packet tool return 2,
+# the argparse convention; those cases pin the exact value
+# instead of expect_rc's 0-vs-nonzero contract).
+expect_rc_exact() { if [ "$3" -eq "$1" ]; then ok "$2"; else bad "$2 (rc=$3, wanted exactly $1)"; fi }
 # expect_grep <case> <file> <pattern>
 expect_grep() { if grep -q -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1 (pattern '$3' not in output)"; fi }
 expect_no_grep() { if grep -q -- "$3" "$2" 2>/dev/null; then bad "$1 (pattern '$3' unexpectedly in output)"; else ok "$1"; fi }
@@ -787,24 +793,25 @@ check("fixpass: batch sizes agree with per-blob sizes (item 4)",
 # lines for uninstall, checks or env, though all three are
 # registered — item 12 recurring in miniature, invisible to
 # the item-12 grep (which only greps the OLD wrong phrases).
-# Names are extracted from the parser construction itself,
-# and each must appear as an entry line ("    repo-kit <name>"
-# at line start — prose mentions do not count).
-import ast, re as _re
-rk_src = open(os.path.join(T, "install", "repo-kit"),
-              encoding="utf-8").read()
-rk_doc = ast.get_docstring(ast.parse(rk_src)) or ""
-names = set(_re.findall(r'add_parser\("([a-z][a-z-]*)"\)', rk_src))
-for _m in _re.finditer(r"for name in \(([^)]*)\)", rk_src):
-    names |= set(_re.findall(r'"([a-z][a-z-]*)"', _m.group(1)))
-if 'argv[0] == "packet"' in rk_src:
-    names.add("packet")
-missing = [n for n in sorted(names)
-           if not _re.search(r"^    repo-kit %s( |$)"
-                             % _re.escape(n), rk_doc, _re.M)]
-check("fixpass: docstring documents every subcommand (Q2; "
-      "registered: %s)" % ",".join(sorted(names)),
-      not missing and "thirteen jobs" in rk_doc)
+# ns-42 MIGRATION: the per-command prose no longer lives in
+# the docstring at all — the single source is the REGISTRY
+# in install/repo-kit, from which the parsers and the
+# curated --help are both generated. The Q2 invariant moves
+# with it: every registered command appears in the curated
+# help, the help names no unregistered command, every entry
+# carries a State line, and the count is thirteen.
+import importlib.machinery as _mach, importlib.util as _iu
+_loader = _mach.SourceFileLoader(
+    "rk_q2", os.path.join(T, "install", "repo-kit"))
+_spec = _iu.spec_from_loader("rk_q2", _loader)
+_rk = _iu.module_from_spec(_spec); _loader.exec_module(_rk)
+names = [e["name"] for e in _rk.REGISTRY]
+_help = _rk.curated_help()
+missing = [n for n in names if n not in _help]
+check("fixpass: registry documents every subcommand (Q2, "
+      "ns-42 form; registered: %s)" % ",".join(sorted(names)),
+      not missing and len(names) == 13
+      and all(e["state"] for e in _rk.REGISTRY))
 sys.exit(1 if fails else 0)
 PYEOF
   expect_rc 0 "fixpass: python units (items 18, 11, 8, nit A, Q2)" $?
@@ -1179,6 +1186,21 @@ PYEOF
   RK init "$RI3" --tooling "$T3" >"$OUT" 2>&1
   expect_grep "fixpass: dangling-marker init keeps the user's lines (item 16)" "$RI3/.gitignore" "my-own-line.txt"
   expect_grep "fixpass: dangling-marker init completes the block (item 16)" "$RI3/.gitignore" "# <<< repo-tooling"
+  # Byte-stability (ns-42, b0a10b2): a .gitignore containing
+  # ONLY the tooling block — exactly what a first init creates
+  # — must survive a second init byte-for-byte. Pre-fix, the
+  # refresh path prepended a blank separator before the block,
+  # so init rewrote its own file on every re-run. (This is the
+  # discriminating case the v0.5.1 review asked for.)
+  local RI5="$WORK/r-init5"
+  git init -q -b main "$RI5"; git -C "$RI5" config user.email t@t; git -C "$RI5" config user.name t
+  RK init "$RI5" --tooling "$T3" >"$OUT" 2>&1
+  local gi_first gi_second
+  gi_first=$(md5sum "$RI5/.gitignore" | cut -d' ' -f1)
+  RK init "$RI5" --tooling "$T3" >"$OUT" 2>&1
+  gi_second=$(md5sum "$RI5/.gitignore" | cut -d' ' -f1)
+  if [ "$gi_first" = "$gi_second" ]; then ok "fixpass: init re-run leaves a block-only .gitignore byte-identical (ns-42)"; else bad "fixpass: init re-run leaves a block-only .gitignore byte-identical (ns-42)"; fi
+  expect_grep "fixpass: the second init reports the block unchanged (ns-42)" "$OUT" ".gitignore tooling block unchanged"
   # Hooks in a LINKED worktree land in the common dir.
   local RI4="$WORK/r-init4" WT="$WORK/wt-init4"
   git init -q -b main "$RI4"; git -C "$RI4" config user.email t@t; git -C "$RI4" config user.name t
@@ -1549,6 +1571,80 @@ section_orchestration() {
   expect_rc 0 "orchestration: unparseable package.json does not break the run" $?
   expect_grep "orchestration: unparseable package.json still runs the declared" "$OUT" "test: PASS (exit 0)"
   expect_no_grep "orchestration: unparseable package.json draws no notice" "$OUT" "note —"
+
+  # --- The custom slot (ns-43): a fifth, user-owned key ---
+  # Declared alone (via the seam): it runs and passes, in
+  # the same report shape as the other slots; the other
+  # slots are reported not declared.
+  printf '%s' '{"custom":"true"}' > "$WORK/decl-custom.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-custom.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: custom declared alone exits 0" $?
+  expect_grep "orchestration: custom reported PASS in slot shape" "$OUT" "custom: PASS (exit 0) — true"
+  expect_grep "orchestration: custom alone leaves test not declared" "$OUT" "test: not declared"
+
+  # Declared alone in repo-kit.toml: same, through discovery.
+  printf 'custom = "true"\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: discovery custom alone exits 0" $?
+  expect_grep "orchestration: discovery custom PASS" "$OUT" "custom: PASS (exit 0) — true"
+  expect_no_grep "orchestration: discovery custom alone is not nothing-declared" "$OUT" "NO repo-declared checks ran"
+
+  # A failing custom blocks, with its output surfaced.
+  printf '%s' '{"custom":"echo custom-boom; exit 3"}' > "$WORK/decl-custom-fail.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-custom-fail.json" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: a failing custom fails the tier" $?
+  expect_grep "orchestration: custom failure reports the exit status" "$OUT" "custom: FAIL (exit 3)"
+  expect_grep "orchestration: custom failure carries the output tail" "$OUT" "custom-boom"
+
+  # Custom runs AFTER test: both append to a log, and the
+  # log's order is the observable proof.
+  rm -f "$R/order.log"
+  printf '%s' '{"test":"echo test >> order.log","custom":"echo custom >> order.log"}' > "$WORK/decl-order.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-order.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: custom-after-test run exits 0" $?
+  [ "$(cat "$R/order.log")" = "test
+custom" ] && ok "orchestration: custom runs after test" || bad "orchestration: custom runs after test"
+
+  # Custom absent: today's behaviour is unchanged — the
+  # slot is reported not declared and nothing else moves.
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-some.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: custom absent exits 0 as before" $?
+  expect_grep "orchestration: custom absent is not declared" "$OUT" "custom: not declared"
+  expect_no_grep "orchestration: custom absent reports no custom PASS" "$OUT" "custom: PASS"
+
+  # A near-miss key still fails closed, in both sources:
+  # the typo protection is the point of the closed grammar.
+  printf 'custon = "true"\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: near-miss custon in repo-kit.toml fails closed" $?
+  expect_grep "orchestration: near-miss custon is named unknown" "$OUT" "unknown key 'custon'"
+  printf '%s' '{"custon":"true"}' > "$WORK/decl-custon.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-custon.json" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: near-miss custon in the seam fails closed" $?
+  expect_grep "orchestration: seam near-miss is named unknown" "$OUT" "unknown slot 'custon'"
+
+  # The wrapper path (whose exit code the dispatcher records
+  # as the stamp's repo-checks result) carries the custom
+  # slot's line, so the record shows it ran and passed.
+  printf 'custom = "true"\n' > "$R/repo-kit.toml"
+  ( cd "$R" && "$SRC/tools/checks/50-repo-checks.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "orchestration: wrapper with custom exits 0" $?
+  expect_grep "orchestration: wrapper report records the custom slot" "$OUT" "custom: PASS (exit 0) — true"
+  rm -f "$R/repo-kit.toml"
+
+  # Agent mode: a declared custom is never executed (a
+  # failing one would fail the tier if it ran), is not
+  # reported as run, and draws no drift surface line.
+  local R4="$WORK/r-orch4" T4="$WORK/t-orch4"
+  git init -q -b main "$R4"; git -C "$R4" config user.email t@t; git -C "$R4" config user.name t
+  echo x > "$R4/f.txt"; git -C "$R4" add -A; git -C "$R4" commit -qm "feat: seed"
+  printf 'custom = "false"\n' > "$R4/repo-kit.toml"
+  new_tooling "$T4"; touch "$T4/hooks/enforced.marker"
+  python3 "$T4/tools/repo_checks.py" --repo "$R4" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: agent mode with a declared custom exits 0" $?
+  expect_grep "orchestration: agent mode with custom runs nothing declared" "$OUT" "NO repo-declared checks ran"
+  expect_no_grep "orchestration: agent mode does not execute the custom" "$OUT" "custom: FAIL"
+  expect_no_grep "orchestration: a declared custom is not agent-mode drift" "$OUT" "surface to user"
 }
 
 section_defaults() {
@@ -1672,6 +1768,22 @@ PYEOF
   expect_rc 0 "defaults: tier runs the adopted pointers green" $?
   expect_grep "defaults: adopted lint runs" "$OUT" "lint: PASS (exit 0) — npm run lint"
   expect_no_grep "defaults: adopted slots draw no drift notice" "$OUT" "note —"
+
+  # A repo whose repo-kit.toml contains a custom slot
+  # (ns-43): setup does not error on it, does not offer or
+  # install it, and does not remove or rewrite its line —
+  # the single-quoted spelling survives byte-for-byte,
+  # which a rewrite through the managed-slot path (which
+  # re-quotes with double quotes) would not preserve.
+  local R7="$WORK/r-def7"
+  git init -q -b main "$R7"; git -C "$R7" config user.email t@t; git -C "$R7" config user.name t
+  printf "custom = 'echo custom-kept'\n" > "$R7/repo-kit.toml"
+  RK setup "$R7" --tooling "$T" --lang python >"$OUT" 2>&1
+  expect_rc 0 "defaults: setup with a custom slot exits 0" $?
+  expect_grep "defaults: the custom line survives setup verbatim" "$R7/repo-kit.toml" "custom = 'echo custom-kept'"
+  expect_grep "defaults: setup still installs the python set beside custom" "$R7/repo-kit.toml" 'test = "python3 -m pytest'
+  python3 "$ENG" --repo "$R7" >"$OUT" 2>&1
+  expect_grep "defaults: the tier runs the preserved custom slot" "$OUT" "custom: PASS (exit 0) — echo custom-kept"
 
   # repo_adopt without a terminal: notice only, never a
   # hang, nothing written; no drift — silence; agent mode —
@@ -2963,7 +3075,7 @@ PYEOF
 
 section_packetux() {
   # ns-27 (v0.5 build item 7): the plain-language front end
-  # over tools/review_packet.py — base review packet concept,
+  # over tools/review_packet.py — last review point concept,
   # headline selector, two-tier size-aware packets, provenance
   # labels. The engine's own cases live in section_packet /
   # section_fixpass and must keep passing untouched.
@@ -2989,7 +3101,7 @@ section_packetux() {
   GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
     python3 "$RP" --repo "$R" --no-copy >"$OUT" 2>&1
   expect_rc 1 "packetux: no prior base refuses" $?
-  expect_grep "packetux: refusal is plain language" "$OUT" "No base review packet is set yet"
+  expect_grep "packetux: refusal is plain language" "$OUT" "No last review point is set yet"
   expect_grep "packetux: refusal names a remedy" "$OUT" "--set-base"
   expect_no_grep "packetux: refusal has no stack trace" "$OUT" "Traceback"
   if [ -e "$R/.git/repo-kit-packet-state.json" ] || ls "$R"/review/packets/*.md >/dev/null 2>&1; then
@@ -2999,7 +3111,7 @@ section_packetux() {
   # --show-base with nothing set explains, rc 0.
   python3 "$RP" --repo "$R" --show-base >"$OUT" 2>&1
   expect_rc 0 "packetux: show-base with no base explains" $?
-  expect_grep "packetux: show-base names the missing base" "$OUT" "No base review packet is set yet"
+  expect_grep "packetux: show-base names the missing base" "$OUT" "No last review point is set yet"
 
   # The selector lists by headline, numbered, newest first.
   python3 "$RP" --repo "$R" --list-commits >"$OUT" 2>&1
@@ -3139,6 +3251,148 @@ open('$R/big.txt', 'w').write('\n'.join(lines) + '\n')"
   GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
     python3 "$RP" --repo "$R2" --no-copy >"$OUT" 2>&1
   expect_rc 0 "packetux: bare run after reset uses the fallback" $?
+
+  # ns-41: the renamed term is what the plain surface speaks.
+  python3 "$RP" --repo "$R2" --show-base >"$OUT" 2>&1
+  expect_grep "packetux: show-base speaks of the last review point" "$OUT" "Last review point"
+  expect_no_grep "packetux: old term is gone from user-facing output" "$OUT" "base review packet"
+
+  # ns-41: the fresh reviewer packet — a bounded orientation
+  # packet (status / decisions / planning docs / map) that
+  # does NOT advance the last review point.
+  local R3="$WORK/r-pux3"
+  new_repo "$R3" "$T"
+  cat > "$R3/project.public.yaml" <<'EOF'
+project_id: fixture
+name: Fixture Project
+status: pre-alpha
+summary: >-
+  PURPOSE-MARKER: a fixture project for the fresh packet.
+EOF
+  cat > "$R3/PLAN.md" <<'EOF'
+# Plan — next steps and open decisions
+
+PLAN-BODY-MARKER: the plan body, in full.
+
+## Next steps
+
+- [x] ns-1 · finished thing MARKER-DONE
+- [ ] ns-2 · open thing MARKER-OPEN
+- [ ] ns-3 · QUEUED AMENDMENT, deferred thing MARKER-DEFERRED
+- [ ] ns-4 · blocked thing MARKER-BLOCKED
+  blocked-by: ns-2
+
+## Open decisions
+
+- [ ] dec-1 · undecided thing MARKER-DECISION
+EOF
+  mkdir -p "$R3/adr" "$R3/dev-resources"
+  cat > "$R3/adr/ADR-001.json" <<'EOF'
+{"id": "ADR-001", "title": "Fixture decision", "date": "2026-01-01", "status": "accepted", "context": "ctx", "decision": "MARKER-ADR-FULL: the fixture ruling.", "consequences": "cons"}
+EOF
+  cat > "$R3/adr/ADR-002.json" <<'EOF'
+{"id": "ADR-002", "title": "Old fixture decision", "date": "2026-01-02", "status": "superseded by ADR-001", "context": "ctx", "decision": "MARKER-ADR-SUPERSEDED: the old ruling.", "consequences": "cons"}
+EOF
+  printf '# Codebase map\n\nMARKER-MAP: the map body.\n' > "$R3/dev-resources/codebase-map.md"
+  python3 -c "
+open('$R3/BIGDOC.md', 'w').write('# Big doc\n\n' + ('filler line\n' * 1500) + 'BIGDOC-TAIL-MARKER\n')"
+  cat > "$R3/repo-kit.toml" <<'EOF'
+test = "make test"
+custom = 'echo sq-custom'
+EOF
+  commit "$R3" "fixture project lands"
+
+  # No last review point exists, and a fresh packet needs
+  # none: it generates, and it creates no packet state.
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --budget 8000 >"$OUT" 2>&1
+  expect_rc 0 "packetux: fresh packet generates with no base set" $?
+  expect_grep "packetux: fresh closing names the artifact" "$OUT" "Fresh reviewer packet ready"
+  expect_grep "packetux: fresh closing says the point did not move" "$OUT" "The last review point did not move"
+  if [ -e "$R3/.git/repo-kit-packet-state.json" ]; then
+    bad "packetux: fresh packet creates no packet state"
+  else ok "packetux: fresh packet creates no packet state"; fi
+  local fresh=""
+  local f
+  for f in "$R3"/review/packets/*fresh*.md; do [ -e "$f" ] && fresh=$f; done
+  if [ -n "$fresh" ]; then
+    local fnchars
+    fnchars=$(python3 -c "import sys; print(len(open(sys.argv[1], encoding='utf-8').read()))" "$fresh")
+    if [ "$fnchars" -le 8000 ]; then ok "packetux: fresh packet fits the budget ($fnchars chars)"; else bad "packetux: fresh packet fits the budget ($fnchars chars)"; fi
+    expect_grep "packetux: fresh packet is an orientation packet" "$fresh" "fresh reviewer"
+    expect_grep "packetux: fresh packet carries the purpose" "$fresh" "PURPOSE-MARKER"
+    expect_grep "packetux: fresh packet carries finished status" "$fresh" "MARKER-DONE"
+    expect_grep "packetux: fresh packet carries open status" "$fresh" "MARKER-OPEN"
+    expect_grep "packetux: fresh packet carries deferred status" "$fresh" "MARKER-DEFERRED"
+    expect_grep "packetux: fresh packet names known gaps" "$fresh" "MARKER-DECISION"
+    expect_grep "packetux: fresh packet carries the ADR index" "$fresh" "Fixture decision"
+    expect_grep "packetux: fresh packet includes accepted ADR in full" "$fresh" "MARKER-ADR-FULL"
+    expect_no_grep "packetux: fresh packet omits superseded ADR full text" "$fresh" "MARKER-ADR-SUPERSEDED"
+    expect_grep "packetux: fresh packet names the double-quoted declaration" "$fresh" "make test"
+    expect_grep "packetux: fresh packet names the single-quoted declaration" "$fresh" "echo sq-custom"
+    expect_grep "packetux: fresh packet includes the map" "$fresh" "MARKER-MAP"
+    expect_grep "packetux: fresh packet includes a fitting planning doc in full" "$fresh" "PLAN-BODY-MARKER"
+    expect_grep "packetux: fresh packet labels deterministic parts" "$fresh" "produced DETERMINISTICALLY"
+    expect_grep "packetux: fresh packet states the point does not move" "$fresh" "does NOT move it"
+    # The oversized planning document is NAMED with its
+    # expansion path, never dropped quietly or cut mid-file.
+    expect_grep "packetux: oversized planning doc is named" "$fresh" "BIGDOC.md"
+    expect_grep "packetux: oversized planning doc names its expansion path" "$fresh" "repo-kit packet --expand BIGDOC.md"
+    expect_no_grep "packetux: oversized planning doc is not silently truncated" "$fresh" "BIGDOC-TAIL-MARKER"
+  else bad "packetux: fresh packet fits the budget"; fi
+
+  # With a last review point set, a fresh packet leaves the
+  # packet state byte-identical.
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --set-base 1 --no-copy >"$OUT" 2>&1
+  expect_rc 0 "packetux: set-base on the fresh fixture runs" $?
+  local fstate; fstate=$(cat "$R3/.git/repo-kit-packet-state.json")
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --budget 8000 >"$OUT" 2>&1
+  expect_rc 0 "packetux: fresh packet generates with a base set" $?
+  if [ "$(cat "$R3/.git/repo-kit-packet-state.json")" = "$fstate" ]; then
+    ok "packetux: fresh packet does not advance the last review point"
+  else bad "packetux: fresh packet does not advance the last review point"; fi
+
+  # A range flag with --fresh-reviewer is a plain refusal.
+  python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --base HEAD >"$OUT" 2>&1
+  expect_rc_exact 2 "packetux: fresh packet with a range refuses" $?
+  expect_no_grep "packetux: fresh range refusal has no stack trace" "$OUT" "Traceback"
+
+  # Major 4 (owner ruling 2026-12-08, option (a)): the fresh
+  # packet reads the COMMITTED tree at HEAD -- the tree its
+  # header stamps -- never the working tree. An uncommitted
+  # PLAN.md edit is invisible; once committed, it appears.
+  printf '\n- [ ] ns-9 · uncommitted thing MARKER-UNCOMMITTED\n' >> "$R3/PLAN.md"
+  local fd="$WORK/fresh-dirty.md"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --budget 8000 --out "$fd" >"$OUT" 2>&1
+  expect_rc 0 "packetux: fresh packet generates over a dirty tree" $?
+  expect_no_grep "packetux: fresh packet hides the uncommitted edit" "$fd" "MARKER-UNCOMMITTED"
+  expect_grep "packetux: fresh packet still carries the committed status" "$fd" "MARKER-DONE"
+  expect_grep "packetux: fresh packet states committed-tree contents" "$fd" "uncommitted working-tree changes are NOT included"
+  commit "$R3" "the edit lands"
+  local fc="$WORK/fresh-committed.md"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --budget 8000 --out "$fc" >"$OUT" 2>&1
+  expect_rc 0 "packetux: fresh packet regenerates after the commit" $?
+  expect_grep "packetux: fresh packet shows the edit once committed" "$fc" "MARKER-UNCOMMITTED"
+
+  # Reviewer nit (post-confirmation addendum, folded in at
+  # close-out): a committed BINARY blob under a root-level .md
+  # name reads back as None from the committed tree; the fresh
+  # packet must generate cleanly and name it as not included,
+  # not crash on raw.rstrip().
+  python3 -c "
+open('$R3/BINDOC.md', 'wb').write(b'# not really markdown\x00\x01\x02')"
+  commit "$R3" "binary doc lands"
+  local fb="$WORK/fresh-binary.md"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R3" --no-copy --fresh-reviewer --budget 8000 --out "$fb" >"$OUT" 2>&1
+  expect_rc 0 "packetux: fresh packet generates with a binary .md committed" $?
+  expect_no_grep "packetux: binary .md leaves no stack trace" "$OUT" "Traceback"
+  expect_grep "packetux: binary .md is named as not included" "$fb" "BINDOC.md"
+  expect_grep "packetux: binary .md omission says why" "$fb" "not text: the committed file is binary"
 }
 
 section_map() {
@@ -3508,9 +3762,343 @@ PYEOF
   expect_grep "coderabbit: the edited config's stay is reported" "$OUT" "left in place: .coderabbit.yaml"
 }
 
+section_frontdoor() {
+  # ns-42: the front door — bare = read-only status, setup =
+  # the full detect-and-fill door, registry-generated curated
+  # --help, State lines, and the CodeRabbit fold-in. The RK2
+  # runs use a fixture tooling checkout (new_tooling) so bare
+  # status reads THAT checkout's pattern list, not the suite
+  # checkout's.
+  local T="$WORK/t-fd"
+  new_tooling "$T"
+  RK2() { python3 "$T/install/repo-kit" "$@"; }
+
+  # Registry <-> parsers <-> curated help agreement, and a
+  # State line at the end of every command's --help.
+  python3 - "$T" >"$OUT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, subprocess, sys
+t = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader("rk_fd", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_fd", loader)
+rk = importlib.util.module_from_spec(spec); loader.exec_module(rk)
+names = [e["name"] for e in rk.REGISTRY]
+assert len(names) == 13 and len(set(names)) == 13, names
+help_out = subprocess.run([sys.executable, t + "/install/repo-kit", "--help"],
+                          capture_output=True, text=True)
+assert help_out.returncode == 0, help_out.stderr
+assert help_out.stdout.strip() == rk.curated_help().strip()
+for e in rk.REGISTRY:
+    assert e["name"] in help_out.stdout, e["name"]
+    assert e["summary"] and e["state"], e["name"]
+    h = subprocess.run([sys.executable, t + "/install/repo-kit",
+                        e["name"], "--help"],
+                       capture_output=True, text=True)
+    assert h.returncode == 0, (e["name"], h.stderr)
+    assert "State:" in h.stdout, e["name"]
+bad = subprocess.run([sys.executable, t + "/install/repo-kit", "bogus"],
+                     capture_output=True, text=True)
+assert bad.returncode == 2, bad.returncode
+print("registry agreement ok")
+PYEOF
+  expect_rc 0 "frontdoor: registry, parsers and curated --help agree; every --help carries a State line" $?
+  expect_grep "frontdoor: registry agreement verified" "$OUT" "registry agreement ok"
+
+  # Bare in a configured repo: checklist lines, footer
+  # routing, exit 0, and NOTHING written.
+  local R="$WORK/r-fd"
+  new_repo "$R" "$T"
+  RK2 init "$R" --tooling "$T" >/dev/null 2>&1
+  RK2 setup "$R" --tooling "$T" --lang python >/dev/null 2>&1
+  local snap_before snap_after
+  snap_before=$(cd "$R" && find . -path ./.git -prune -o -type f -print | sort | xargs -r md5sum)
+  (cd "$R" && setsid python3 "$T/install/repo-kit" </dev/null) >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: bare in a configured repo exits 0 (stdin closed — it never prompts)" $?
+  expect_grep "frontdoor: bare names the pattern list's store" "$OUT" "patterns-relaxed.txt"
+  expect_grep "frontdoor: bare reports the repo-kit.toml state" "$OUT" "repo-kit.toml"
+  expect_grep "frontdoor: bare hosted line is not-checked, with the reason" "$OUT" "not checked"
+  expect_grep "frontdoor: bare never claims a repo is protected" "$OUT" "never as 'this repo is protected'"
+  expect_grep "frontdoor: configured footer routes to setup to change" "$OUT" "Run \`repo-kit setup\` to change any of this."
+  expect_grep "frontdoor: footer routes to --help" "$OUT" "Run \`repo-kit --help\` for the full command list."
+  snap_after=$(cd "$R" && find . -path ./.git -prune -o -type f -print | sort | xargs -r md5sum)
+  if [ "$snap_before" = "$snap_after" ]; then ok "frontdoor: bare writes nothing"; else bad "frontdoor: bare writes nothing"; fi
+
+  # Bare in an unconfigured repo (tooling without a pattern
+  # list, repo without the kit): blank top-level checklist.
+  local T2="$WORK/t-fd2" RB="$WORK/r-fd2"
+  new_tooling "$T2"; rm -f "$T2/patterns-relaxed.txt"
+  git init -q -b main "$RB"; git -C "$RB" config user.email t@t; git -C "$RB" config user.name t
+  (cd "$RB" && python3 "$T2/install/repo-kit" </dev/null) >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: bare in an unconfigured repo exits 0" $?
+  expect_grep "frontdoor: blank state has the neutral header" "$OUT" "nothing here yet"
+  expect_grep "frontdoor: blank footer routes to setup to start" "$OUT" "Run \`repo-kit setup\` to start."
+  expect_no_grep "frontdoor: blank state is top-level only (no sub-question lines)" "$OUT" "disabled checks"
+
+  # Bare outside a repo: one guidance line, exit 0.
+  (cd "$WORK" && python3 "$T/install/repo-kit" </dev/null) >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: bare outside a repo exits 0" $?
+  expect_grep "frontdoor: bare outside a repo gives guidance, not an error" "$OUT" "not inside a git repository"
+
+  # Bare with a corrupt repo-kit.toml: a real error exits
+  # non-zero.
+  printf 'test = [\n' > "$R/repo-kit.toml"
+  (cd "$R" && python3 "$T/install/repo-kit" </dev/null) >"$OUT" 2>&1
+  expect_rc 1 "frontdoor: bare with a corrupt repo-kit.toml exits non-zero" $?
+  git -C "$R" checkout -q -- repo-kit.toml 2>/dev/null || RK2 setup "$R" --tooling "$T" --lang python >/dev/null 2>&1
+
+  # Setup detect-and-fill: first run fills (init scaffolding,
+  # hosted skipped-with-note for no remote); the second run
+  # asks nothing new beyond the defaults re-ask and writes
+  # nothing new.
+  local RS="$WORK/r-fds"
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  printf 'none\n' | RK2 setup "$RS" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup door first run exits 0" $?
+  [ -f "$RS/PLAN.md" ] && ok "frontdoor: setup door ran init's scaffolding" || bad "frontdoor: setup door ran init's scaffolding"
+  expect_grep "frontdoor: hosted section skipped with a note when there is no remote" "$OUT" "hosted: skipped — this repo has no origin remote"
+  expect_grep "frontdoor: closing teaches resumability" "$OUT" "picks up what's still open"
+  snap_before=$(cd "$RS" && find . -path ./.git -prune -o -type f -print | sort | xargs -r md5sum)
+  printf '\n' | RK2 setup "$RS" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup door second run exits 0" $?
+  expect_grep "frontdoor: second run states the pattern skip" "$OUT" "pattern list: already present"
+  expect_no_grep "frontdoor: second run does not re-run the pattern interview" "$OUT" "Your email addresses"
+  expect_grep "frontdoor: second run still notes the hosted skip" "$OUT" "hosted: skipped"
+  snap_after=$(cd "$RS" && find . -path ./.git -prune -o -type f -print | sort | xargs -r md5sum)
+  if [ "$snap_before" = "$snap_after" ]; then ok "frontdoor: second setup run writes nothing new"; else bad "frontdoor: second setup run writes nothing new"; fi
+
+  # CodeRabbit through setup's hosted section, with a stub
+  # gh (the ns-22 pattern): public seeds after the screen,
+  # private is information only, unknown warns and never
+  # assumes public.
+  local BIN="$WORK/fd-bin"; mkdir -p "$BIN"
+  printf '#!/bin/sh\nprintf "%%s\n" "$GH_STUB_JSON"\n' > "$BIN/gh"; chmod +x "$BIN/gh"
+  local RP="$WORK/r-fdcr-pub"
+  git init -q -b main "$RP"; git -C "$RP" config user.email t@t; git -C "$RP" config user.name t
+  git -C "$RP" remote add origin https://github.com/someowner/somerepo.git
+  printf 'none\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" RK2 setup "$RP" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup --coderabbit on a public repo exits 0" $?
+  [ -f "$RP/.coderabbit.yaml" ] && ok "frontdoor: public setup seeds the CodeRabbit config" || bad "frontdoor: public setup seeds the CodeRabbit config"
+  expect_grep "frontdoor: the screen separates Learnings from the training carve-out" "$OUT" "does NOT change the open-source training carve-out"
+  expect_grep "frontdoor: the manual App step is printed, never claimed verified" "$OUT" "ONE manual step remains"
+  local RPV="$WORK/r-fdcr-priv"
+  git init -q -b main "$RPV"; git -C "$RPV" config user.email t@t; git -C "$RPV" config user.name t
+  git -C "$RPV" remote add origin https://github.com/someowner/somerepo.git
+  printf 'none\n' | GH_STUB_JSON='{"private": true}' PATH="$BIN:$PATH" RK2 setup "$RPV" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup --coderabbit on a private repo exits 0" $?
+  if [ ! -e "$RPV/.coderabbit.yaml" ]; then ok "frontdoor: private setup seeds no CodeRabbit config (information only)"; else bad "frontdoor: private setup seeds no CodeRabbit config (information only)"; fi
+  expect_grep "frontdoor: private path is information only, no recommendation" "$OUT" "there is no recommendation"
+  local RU="$WORK/r-fdcr-unk"
+  git init -q -b main "$RU"; git -C "$RU" config user.email t@t; git -C "$RU" config user.name t
+  git -C "$RU" remote add origin https://example.com/someowner/somerepo.git
+  printf 'none\n' | RK2 setup "$RU" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup --coderabbit with unknown visibility exits 0" $?
+  expect_grep "frontdoor: unknown visibility warns, never assumes public" "$OUT" "could not verify whether this repo is public"
+
+  # The interactive door WITHOUT the flag (v0.5.1 fix pass,
+  # Major 1): a plain interactive `repo-kit setup` must reach
+  # the CodeRabbit disclosure + prompt — the flag pre-answers
+  # yes, so only a pty run with no flag covers the path the
+  # reviewer found dead. Answered yes: seeding follows.
+  # Answered no: nothing is seeded.
+  local RY="$WORK/r-fdcr-yes"
+  git init -q -b main "$RY"; git -C "$RY" config user.email t@t; git -C "$RY" config user.name t
+  git -C "$RY" remote add origin https://github.com/someowner/somerepo.git
+  printf 'y\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RY --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: interactive setup with no --coderabbit flag exits 0" $?
+  expect_grep "frontdoor: the interactive door asks the CodeRabbit question" "$OUT" "Enable CodeRabbit"
+  [ -f "$RY/.coderabbit.yaml" ] && ok "frontdoor: interactive yes seeds the CodeRabbit config" || bad "frontdoor: interactive yes seeds the CodeRabbit config"
+  local RN="$WORK/r-fdcr-no"
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  git -C "$RN" remote add origin https://github.com/someowner/somerepo.git
+  printf 'n\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RN --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: interactive setup answered no exits 0" $?
+  expect_grep "frontdoor: the no run was still asked" "$OUT" "Enable CodeRabbit"
+  if [ ! -e "$RN/.coderabbit.yaml" ]; then ok "frontdoor: interactive no seeds nothing"; else bad "frontdoor: interactive no seeds nothing"; fi
+  expect_grep "frontdoor: the no answer is reported as not enabled" "$OUT" "CodeRabbit: not enabled (nothing seeded)"
+
+  # The door -> provision route (v0.5.1 fix pass, Major 3):
+  # scripted --ci with a stub gh that logs every call, answers
+  # the ruleset list with [] and the Pages probe with 404.
+  # Asserts cmd_provision actually runs with the parsed
+  # OWNER/REPO and variant A — the hand-built Namespace
+  # contract, exercised end to end for the first time.
+  local BIN2="$WORK/fd-bin2"; mkdir -p "$BIN2"
+  cat > "$BIN2/gh" <<'EOF'
+#!/bin/sh
+echo "$@" >> "$GH_STUB_LOG"
+case "$*" in
+  *--include*) printf 'HTTP/2 404\n' ;;
+  *rulesets*) printf '[]\n' ;;
+  *) printf '{}\n' ;;
+esac
+EOF
+  chmod +x "$BIN2/gh"
+  local RPR="$WORK/r-fdprov"
+  git init -q -b main "$RPR"; git -C "$RPR" config user.email t@t; git -C "$RPR" config user.name t
+  git -C "$RPR" remote add origin https://github.com/someowner/somerepo.git
+  : > "$WORK/gh-stub.log"
+  GH_STUB_LOG="$WORK/gh-stub.log" PATH="$BIN2:$PATH" RK2 setup "$RPR" --tooling "$T" --ci --no-defaults >"$OUT" 2>&1
+  expect_rc 0 "frontdoor: setup --ci routes to provision and exits 0" $?
+  expect_grep "frontdoor: the route names the parsed target and variant" "$OUT" "applying the GitHub setup standard to someowner/somerepo (ruleset variant A)"
+  expect_grep "frontdoor: provision completes the standard" "$OUT" "done — someowner/somerepo matches the GitHub setup standard"
+  expect_grep "frontdoor: the stub log shows the ruleset create for the parsed repo" "$WORK/gh-stub.log" "api --method POST repos/someowner/somerepo/rulesets"
+}
+
+section_advisory() {
+  # ns-44: the per-check ADVISORY state — a blocking check
+  # downgraded per repo (git config repokit.advisory-checks)
+  # still runs and reports, but its failure does not stop the
+  # push, and the report + stamp record the outcome as
+  # advisory-with-findings, never a plain pass. Agent mode
+  # ignores the list exactly as it ignores --off. CLI and
+  # gate_report module cases run everywhere; the cases that
+  # ride on repokit.* config persisting between processes
+  # probe first (the sandbox git shim strips those keys —
+  # the osv/duplication sections' pattern), and the raw-hook
+  # cases additionally need the live tiers runnable (the
+  # report section's probe).
+  local T="$WORK/t-adv" R="$WORK/r-adv"
+  new_tooling "$T"; new_repo "$R" "$T"
+  local GR="$SRC/tools/gate_report.py"
+  local FACTS="$WORK/adv-facts.txt"
+  printf 'a\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> side\n' > "$R/conflicted.txt"
+  git -C "$R" add -A; git -C "$R" commit -qm "feat: base"
+  local TIP; TIP=$(git -C "$R" rev-parse HEAD)
+  stamp_facts() {
+    python3 - "$OUT" <<'PYEOF' > "$FACTS"
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "stamp-json: " in line:
+        doc = json.loads(line.split("stamp-json: ", 1)[1])
+        print("mode=" + doc["mode"])
+        print("verification=" + doc["verification"])
+        for c in doc["checks"]:
+            print("check:%s=%s" % (c["name"], c["status"]))
+        break
+PYEOF
+  }
+
+  # --- The CLI, on a scratch repo (no config persistence
+  # needed: each case's effect lands inside one invocation).
+  local RC="$WORK/r-adv-cli"
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  RK checks "$RC" --advisory patterns >"$OUT" 2>&1
+  expect_rc 0 "advisory: --advisory patterns exits 0" $?
+  expect_grep "advisory: downgrading patterns prints the secrets caution" "$OUT" "caution: 'patterns' is a secrets check"
+  expect_grep "advisory: the caution says the failure will not stop a push" "$OUT" "its failure will NOT stop a push"
+  expect_grep "advisory: the listing shows patterns advisory" "$OUT" "patterns: ADVISORY (runs and reports; a failure does not stop the push)"
+  RK checks "$RC" --advisory gitleaks >"$OUT" 2>&1
+  expect_grep "advisory: downgrading gitleaks prints the secrets caution" "$OUT" "caution: 'gitleaks' is a secrets check"
+  RK checks "$RC" --advisory hygiene >"$OUT" 2>&1
+  expect_rc 0 "advisory: --advisory hygiene exits 0" $?
+  expect_no_grep "advisory: no caution for a non-secrets check" "$OUT" "caution:"
+  expect_grep "advisory: the listing shows hygiene advisory" "$OUT" "hygiene: ADVISORY"
+  RK checks "$RC" --advisory hygiene --blocking hygiene >"$OUT" 2>&1
+  expect_rc 0 "advisory: --blocking in the same run exits 0" $?
+  expect_grep "advisory: --blocking restores the listing to enabled" "$OUT" "hygiene: enabled"
+  # A downgrade undone in the SAME invocation never stood, so
+  # the secrets caution must not fire for it (v0.5.1 fix pass,
+  # Minor 5: the caution set is computed after both loops).
+  RK checks "$RC" --advisory patterns --blocking patterns >"$OUT" 2>&1
+  expect_rc 0 "advisory: a self-undone downgrade exits 0" $?
+  expect_no_grep "advisory: no caution for a self-undone downgrade" "$OUT" "caution:"
+  expect_grep "advisory: the self-undone listing shows patterns enabled" "$OUT" "patterns: enabled"
+  # Downgrade-only: the report-first tiers refuse both flags,
+  # plainly, and nothing is changed by the refusal.
+  RK checks "$RC" --advisory duplication >"$OUT" 2>&1
+  expect_rc_exact 2 "advisory: --advisory on a report-first tier refuses" $?
+  expect_grep "advisory: the refusal explains report-first" "$OUT" "'duplication' is a report-first check"
+  expect_grep "advisory: the refusal says no change was made" "$OUT" "No change made"
+  RK checks "$RC" --blocking complexity >"$OUT" 2>&1
+  expect_rc_exact 2 "advisory: --blocking on a report-first tier refuses (no promotion)" $?
+  expect_grep "advisory: the promotion refusal explains report-first" "$OUT" "'complexity' is a report-first check"
+  RK checks "$RC" >"$OUT" 2>&1
+  expect_grep "advisory: the listing still shows the tier report-first" "$OUT" "complexity: enabled (report-first"
+  RK checks "$RC" --advisory nosuchcheck >"$OUT" 2>&1
+  expect_rc_exact 2 "advisory: an unknown check name is refused" $?
+  expect_grep "advisory: the refusal names the unknown check" "$OUT" "unknown check 'nosuchcheck'"
+
+  # --- gate_report: an advisory-with-findings record renders
+  # as its own verdict, its own stamp status, and an
+  # attention item that is not a blocking failure.
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\thygiene\tadvisory-with-findings\texit 1\ncheck\tcomplexity\tpassed\t\n' "$TIP" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "advisory: the report renders an advisory record" $?
+  expect_grep "advisory: the verdict line says advisory-with-findings" "$OUT" "hygiene: advisory-with-findings -- exit 1; the check ran and reported its findings"
+  expect_grep "advisory: the verdict line says it is not a pass" "$OUT" "an accepted, recorded weakening, not a pass"
+  expect_grep "advisory: the stamp section names the advisory check" "$OUT" "advisory-with-findings: hygiene -- the check ran and reported findings"
+  expect_grep "advisory: the counts line carries the advisory count" "$OUT" "1 advisory-with-findings"
+  expect_grep "advisory: the attention list carries the advisory item" "$OUT" "hygiene: advisory-with-findings -- the check ran and reported findings, but the repo has downgraded it to advisory, so its failure does not stop this push (an accepted, recorded weakening)"
+  stamp_facts
+  expect_grep "advisory: the stamp JSON records the advisory status, not a pass" "$FACTS" "check:hygiene=advisory-with-findings"
+  expect_grep "advisory: the stamp still records that verification ran" "$FACTS" "verification=ran"
+
+  # --- Config-persistent cases (probed, the osv pattern):
+  # the CLI round-trip, the dispatcher's advisory run, the
+  # --blocking restoration, off-wins, and agent mode.
+  git -C "$R" config repokit.suite-probe "advisory" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$R" config --get repokit.suite-probe 2>/dev/null || true)
+  local tiers_ok=0
+  if command -v jscpd >/dev/null 2>&1 \
+     && command -v osv-scanner >/dev/null 2>&1 \
+     && lizard --version >/dev/null 2>&1; then tiers_ok=1; fi
+  if [ "$probe_back" = "advisory" ] && grep -q "repo-tooling" "$R/.git/hooks/pre-push" 2>/dev/null && [ "$tiers_ok" -eq 1 ]; then
+    local Z=0000000000000000000000000000000000000000
+    RK checks "$R" --advisory hygiene >"$OUT" 2>&1
+    expect_rc 0 "advisory: the round-trip --advisory exits 0" $?
+    local stored; stored=$(git -C "$R" config --get repokit.advisory-checks 2>/dev/null || true)
+    if [ "$stored" = "hygiene" ]; then ok "advisory: the downgrade is stored in repokit.advisory-checks"; else bad "advisory: the downgrade is stored in repokit.advisory-checks (got '$stored')"; fi
+    RK checks "$R" >"$OUT" 2>&1
+    expect_grep "advisory: the stored listing shows hygiene advisory" "$OUT" "hygiene: ADVISORY"
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "advisory: a push failing only an advisory check proceeds" $?
+    expect_grep "advisory: the check still ran and reported its finding" "$OUT" "conflict marker"
+    expect_grep "advisory: the dispatcher names the advisory outcome" "$OUT" "check advisory: 30-file-hygiene.sh failed (exit 1)"
+    expect_grep "advisory: the report records advisory-with-findings" "$OUT" "hygiene: advisory-with-findings"
+    stamp_facts
+    expect_grep "advisory: the dispatcher's stamp records the advisory status" "$FACTS" "check:hygiene=advisory-with-findings"
+    # --blocking restores blocking: the same push now stops.
+    RK checks "$R" --blocking hygiene >"$OUT" 2>&1
+    expect_rc 0 "advisory: --blocking exits 0" $?
+    RK checks "$R" >"$OUT" 2>&1
+    expect_grep "advisory: the restored listing shows hygiene enabled" "$OUT" "hygiene: enabled"
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_rc 1 "advisory: after --blocking the same failure stops the push" $?
+    stamp_facts
+    expect_grep "advisory: the restored stamp records a plain failure" "$FACTS" "check:hygiene=failed"
+    # Both off and advisory: off wins — the check does not
+    # run, and both surfaces say so.
+    RK checks "$R" --advisory hygiene --off hygiene >"$OUT" 2>&1
+    expect_grep "advisory: the listing says off wins over advisory" "$OUT" "hygiene: DISABLED (also advisory — off wins: the check does not run)"
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "advisory: a push with the check off (and advisory) proceeds" $?
+    expect_grep "advisory: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 30-file-hygiene.sh"
+    stamp_facts
+    expect_grep "advisory: the stamp records the off-wins skip, not a run" "$FACTS" "check:hygiene=skipped"
+    expect_grep "advisory: the skip reason names both lists" "$OUT" "off wins over its advisory state"
+    RK checks "$R" --on hygiene >"$OUT" 2>&1
+    RK checks "$R" >"$OUT" 2>&1
+    expect_grep "advisory: --on leaves the advisory state standing" "$OUT" "hygiene: ADVISORY"
+    # Agent mode ignores the advisory list exactly as it
+    # ignores --off: the failure blocks, and the hook says
+    # the list is ignored.
+    : > "$T/hooks/enforced.marker"
+    printf 'REPOKIT_CHECK_PROFILE=full\nREPOKIT_TRUSTED_PATH=%s:%s:/usr/local/bin:/usr/bin:/bin\n' "$FAKEBIN" "$HOME/.local/bin" > "$T/hooks/enforced.env"
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_rc 1 "advisory: agent mode blocks the advisory check's failure" $?
+    expect_grep "advisory: agent mode says the advisory list is ignored" "$OUT" "advisory list is IGNORED"
+    stamp_facts
+    expect_grep "advisory: the agent-mode stamp says agent" "$FACTS" "mode=agent"
+    expect_grep "advisory: the agent-mode stamp records a plain failure" "$FACTS" "check:hygiene=failed"
+    rm -f "$T/hooks/enforced.marker" "$T/hooks/enforced.env"
+    RK checks "$R" --blocking hygiene >"$OUT" 2>&1
+  else
+    skip "advisory: config-persistent cases (round-trip / dispatcher advisory run / --blocking restoration / off-wins / agent mode) — the sandbox git shim strips repokit.* config, hid the planted hook, or the live tiers are not runnable here"
+  fi
+}
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"

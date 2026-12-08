@@ -1,7 +1,7 @@
 #!/bin/sh
 # Check: the orchestration tier (ns-26(a)) — run the checks the
-# repo itself declares (its format-check, lint, build and test
-# commands) and report each result. Delegates to
+# repo itself declares (its format-check, lint, build, test
+# and custom commands) and report each result. Delegates to
 # tools/repo_checks.py — its exit code IS the tier decision
 # (1 = a declared check failed or the declarations are broken,
 # 0 = every declared check passed, or none are declared).

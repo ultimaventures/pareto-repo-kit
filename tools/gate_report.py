@@ -489,11 +489,15 @@ def build_stamp(repo, range_expr, records, mode, profile,
                 pins):
     """The ns-25 stamp as a dict. RECORDS is the gate's own
     per-check account: [(name, status, reason)] with status
-    passed/failed/skipped -- assembled by the dispatcher (or
-    ci_checks) from what it actually ran, never from the
-    pushed tree. Checks the feeder did not mention are NOT
-    invented here; completeness is the feeder's contract, and
-    the dispatcher accounts for all eight canonical checks."""
+    passed/failed/skipped/advisory-with-findings (ns-44: the
+    check ran, reported findings, and failed, but the repo
+    had downgraded it to advisory, so the failure did not
+    stop the push -- recorded as its own status, never as a
+    plain pass) -- assembled by the dispatcher (or ci_checks)
+    from what it actually ran, never from the pushed tree.
+    Checks the feeder did not mention are NOT invented here;
+    completeness is the feeder's contract, and the
+    dispatcher accounts for all eight canonical checks."""
     try:
         tip = range_tip(repo, range_expr)
     except Exception:
@@ -530,6 +534,8 @@ def order_items(items, records):
     silently absent from the attention list."""
     failed = {name for name, status, _r in records
               if status == "failed"}
+    advisory = {name for name, status, _r in records
+                if status == "advisory-with-findings"}
     enriched = list(items)
     itemed = {it["check"] for it in enriched
               if it.get("class") == "failure"}
@@ -540,6 +546,21 @@ def order_items(items, records):
                 "text": f"{name}: the check failed -- its "
                         "findings are in the check output "
                         "above"})
+    # An advisory failure (ns-44) is attention, never a
+    # blocking failure: it appears in the list in the
+    # report-first position unless the tier already itemised
+    # its own findings.
+    itemed_any = {it["check"] for it in enriched}
+    for name in CANONICAL_CHECKS:
+        if name in advisory and name not in itemed_any:
+            enriched.append({
+                "check": name, "class": "attention",
+                "text": f"{name}: advisory-with-findings -- "
+                        "the check ran and reported findings, "
+                        "but the repo has downgraded it to "
+                        "advisory, so its failure does not "
+                        "stop this push (an accepted, recorded "
+                        "weakening)"})
     def key(pair):
         idx, it = pair
         return (_CLASS_RANK.get(it.get("class"), 3),
@@ -600,6 +621,17 @@ def render_report(repo, range_expr, records, items, mode,
         elif status == "failed":
             out.append(f"report:   {name}: FAILED"
                        + (f" -- {reason}" if reason else ""))
+        elif status == "advisory-with-findings":
+            out.append(f"report:   {name}: "
+                       "advisory-with-findings"
+                       + (f" -- {reason}" if reason else "")
+                       + "; the check ran and reported its "
+                         "findings, but this repo has "
+                         "downgraded it to advisory "
+                         "(repokit.advisory-checks), so its "
+                         "failure does not stop this push -- "
+                         "an accepted, recorded weakening, "
+                         "not a pass")
         else:
             out.append(f"report:   {name}: skipped"
                        + (f" -- {reason}" if reason else ""))
@@ -630,6 +662,8 @@ def render_report(repo, range_expr, records, items, mode,
            if c["status"] != "skipped"]
     passed = [c for c in ran if c["status"] == "passed"]
     failed = [c for c in ran if c["status"] == "failed"]
+    advisory = [c for c in ran
+                if c["status"] == "advisory-with-findings"]
     out.append("report: verification stamp (ns-25) -- "
                "assembled by the gate from the checks it "
                "actually ran; a check that did not run is "
@@ -640,10 +674,20 @@ def render_report(repo, range_expr, records, items, mode,
     out.append("report:   tool pins: "
                + (pin_text or "unreadable")
                + " (tools/dependencies.txt)")
+    counts = (f"{len(passed)} passed, {len(failed)} failed"
+              + (f", {len(advisory)} advisory-with-findings"
+                 if advisory else ""))
     out.append(f"report:   checks: {len(stamp['checks'])} "
                f"accounted for -- {len(ran)} ran "
-               f"({len(passed)} passed, {len(failed)} "
-               f"failed), {stamp['checks_skipped']} skipped")
+               f"({counts}), {stamp['checks_skipped']} skipped")
+    for c in advisory:
+        out.append(f"report:   advisory-with-findings: "
+                   f"{c['name']} -- the check ran and "
+                   "reported findings, but this repo has "
+                   "downgraded it to advisory "
+                   "(repokit.advisory-checks), so its failure "
+                   "did not stop this push; this stamp records "
+                   "the weakening, not a pass")
     if stamp["verification"] == "none":
         out.append("report:   verification: NO VERIFICATION "
                    "RAN -- every check was skipped; this "
