@@ -8,6 +8,14 @@ name: Gate
 # Alongside it (v0.4.8): a job that runs the checks from THIS checkout
 # on pull requests, and a job that runs the in-repo test suite — the
 # published-tag gate alone would never exercise a PR's own gate code.
+# And (ns-29 amendment) the map-refresh job: the mirror of the one the
+# caller template (templates/workflows/gate.yml) provisions, kept in
+# sync with it — it refreshes this repo's own codebase map from the
+# PUBLISHED tooling at the pinned tag, exactly what a consumer repo
+# experiences. The pinned release ships tools/map_refresh.py; the
+# job still checks for its presence and skips with a note if the
+# checkout lacks it — a safety net against a damaged checkout or a
+# hand-changed pin, not an expected state.
 
 on:
   pull_request:
@@ -20,6 +28,70 @@ permissions:
 jobs:
   gate:
     uses: ./.github/workflows/gate.yml
+
+  map-refresh:
+    # The mirror of the caller template's map-refresh job (see
+    # templates/workflows/gate.yml for the full rationale): keep
+    # the committed codebase map fresh with no human step,
+    # regenerated from the pinned tooling checkout and committed
+    # back bot-authored, that one file only. Not a gate check:
+    # never required, never feeds the verification stamp, and a
+    # token that cannot write gets a note, not a failure.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (full history, the branch itself)
+        # This job's one purpose is pushing its refresh commit
+        # back, so its checkout keeps credentials (the ignore
+        # on the uses line); the grant above is scoped to this
+        # job alone, and the tooling checkout below — the code
+        # that runs — persists none.
+        uses: actions/checkout@v5 # zizmor: ignore[artipacked]
+        with:
+          fetch-depth: 0
+          # A pull request's default checkout is the merge
+          # commit; the refresh must land on the PR's own
+          # branch, so check the branch out by name.
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: Checkout tooling (pinned)
+        uses: actions/checkout@v5
+        with:
+          repository: ultimaventures/pareto-repo-kit
+          ref: v0.5.0
+          path: .repo-tooling
+          persist-credentials: false
+      - name: Refresh the codebase map
+        # Event values arrive via env, never ${{ }} expansion
+        # inside the run block (the gate workflow's
+        # template-injection discipline).
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REPO_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO_FORK" = "true" ]; then
+            echo "::notice::map refresh skipped — this pull request comes from a fork, and the workflow token cannot write to the fork's branch. The map is refreshed by the next run that can write, or by 'repo-kit map'. This does not fail the gate."
+            exit 0
+          fi
+          if [ ! -f .repo-tooling/tools/map_refresh.py ]; then
+            echo "::notice::map refresh skipped — the pinned tooling checkout has no tools/map_refresh.py. The pinned release ships that file, so its absence means the checkout is incomplete or the pin was changed by hand; the refresh resumes once the tooling checkout matches its pin. This does not fail the gate."
+            exit 0
+          fi
+          BRANCH="$HEAD_REF"
+          if [ -z "$BRANCH" ]; then BRANCH="$REF_NAME"; fi
+          rc=0
+          python3 .repo-tooling/tools/map_refresh.py --repo . --branch "$BRANCH" --tooling-dir .repo-tooling || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            # Committed but unpushed (the token cannot write
+            # here): a notice, not a failure — the refresh is
+            # not a gate check.
+            echo "::notice::map refresh could not push its commit (see above) — the map stays stale until a run whose token can write refreshes it. This does not fail the gate."
+            rc=0
+          fi
+          exit "$rc"
 
   this-prs-gate:
     # The gate above checks this repo with the PUBLISHED tooling at
@@ -49,6 +121,20 @@ jobs:
           echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  /tmp/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           sudo install /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
+      - name: Install osv-scanner (pinned, verified)
+        run: |
+          curl -fsSL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o /tmp/osv-scanner
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  /tmp/osv-scanner" | sha256sum -c -
+          sudo install /tmp/osv-scanner /usr/local/bin/osv-scanner
+          osv-scanner --version
+      - name: Install jscpd (pinned, verified)
+        run: |
+          curl -fsSL https://github.com/kucherenko/jscpd/releases/download/v5.4.3/jscpd-linux-x64-gnu.tar.gz -o /tmp/jscpd.tar.gz
+          echo "a19d719331b21a047a7537f982566dabcf6d6e5f51581c3b80d9c420979cc92c  /tmp/jscpd.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/jscpd-bin
+          tar -xzf /tmp/jscpd.tar.gz -C /tmp/jscpd-bin
+          sudo install /tmp/jscpd-bin/jscpd /usr/local/bin/jscpd
+          jscpd --version
       - name: Install pre-commit-hooks (pinned)
         # Version-pinned only, deliberately NOT hash-pinned:
         # hash-pinning a pip package means storing and
@@ -56,6 +142,13 @@ jobs:
         # closure across every platform/Python combination
         # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "pre-commit-hooks==6.0.0"
+      - name: Install lizard (pinned)
+        # Version-pinned only, deliberately NOT hash-pinned:
+        # hash-pinning a pip package means storing and
+        # continually updating hashes for its whole dependency
+        # closure across every platform/Python combination
+        # (see tools/dependencies.txt, kind=pip).
+        run: pip install --quiet "lizard==1.26.1"
       - name: Pins agree
         run: python3 tools/check_pins.py
       - name: Run this checkout's checks over the PR range
@@ -93,6 +186,28 @@ jobs:
           echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  /tmp/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
           sudo install /tmp/shellcheck-v0.11.0/shellcheck /usr/local/bin/shellcheck
+      - name: Install osv-scanner (pinned, verified)
+        run: |
+          curl -fsSL https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64 -o /tmp/osv-scanner
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  /tmp/osv-scanner" | sha256sum -c -
+          sudo install /tmp/osv-scanner /usr/local/bin/osv-scanner
+          osv-scanner --version
+      - name: Install jscpd (pinned, verified)
+        run: |
+          curl -fsSL https://github.com/kucherenko/jscpd/releases/download/v5.4.3/jscpd-linux-x64-gnu.tar.gz -o /tmp/jscpd.tar.gz
+          echo "a19d719331b21a047a7537f982566dabcf6d6e5f51581c3b80d9c420979cc92c  /tmp/jscpd.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/jscpd-bin
+          tar -xzf /tmp/jscpd.tar.gz -C /tmp/jscpd-bin
+          sudo install /tmp/jscpd-bin/jscpd /usr/local/bin/jscpd
+          jscpd --version
+      - name: Install cargo-llvm-cov (pinned, verified)
+        run: |
+          curl -fsSL https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz -o /tmp/cargo-llvm-cov.tar.gz
+          echo "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  /tmp/cargo-llvm-cov.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/cargo-llvm-cov-bin
+          tar -xzf /tmp/cargo-llvm-cov.tar.gz -C /tmp/cargo-llvm-cov-bin
+          sudo install /tmp/cargo-llvm-cov-bin/cargo-llvm-cov /usr/local/bin/cargo-llvm-cov
+          cargo-llvm-cov llvm-cov --version
       - name: Install pre-commit-hooks (pinned)
         # Version-pinned only, deliberately NOT hash-pinned:
         # hash-pinning a pip package means storing and
@@ -100,5 +215,12 @@ jobs:
         # closure across every platform/Python combination
         # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "pre-commit-hooks==6.0.0"
+      - name: Install lizard (pinned)
+        # Version-pinned only, deliberately NOT hash-pinned:
+        # hash-pinning a pip package means storing and
+        # continually updating hashes for its whole dependency
+        # closure across every platform/Python combination
+        # (see tools/dependencies.txt, kind=pip).
+        run: pip install --quiet "lizard==1.26.1"
       - name: Run the in-repo suite
         run: bash tests/run_tests.sh

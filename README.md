@@ -17,6 +17,7 @@ inside this checkout) or, for CI, one workflow line:
 | Goal | Run |
 |---|---|
 | Scaffold a new project repo — plan/ADR seed files, thin caller workflows, the `.gitignore` tooling block, pre-push hooks | `repo-kit init [REPO]` |
+| Add the optional CodeRabbit reviewer to a public repo — a comments-only config plus a setup checklist that states the training terms before any install step | `repo-kit init --coderabbit [REPO]` (opt-in; public repos only) |
 | Build (or rebuild) your private pattern list | `repo-kit setup` |
 | Install/refresh the pre-push checks in one repo | `repo-kit hooks [REPO]` |
 | Switch one check off (or back on) for one repo — the escape hatch when a check can't run in your environment | `repo-kit checks [REPO] [--off gitleaks] [--on gitleaks]` |
@@ -24,8 +25,9 @@ inside this checkout) or, for CI, one workflow line:
 | Report this machine's tooling status (built for a dev container's entrypoint; `--hooks-root DIR` also installs hooks in every repo under DIR) | `repo-kit env [--hooks-root DIR]` |
 | Turn **agent mode** on/off for this tooling checkout (or report which mode it's in) — the mode for a containerized agent with its own identity; supervisors run this, agents never do | `repo-kit enforce [on\|off]` |
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
-| Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (memory: `--history`, `--rollback N`, `--reset`; custom start: `--base REF`) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9` |
+| Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
+| Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.0` |
 
 ## The pieces
 
@@ -35,11 +37,13 @@ inside this checkout) or, for CI, one workflow line:
 | **Gate checks** | `tools/ci_checks.py` + gitleaks — hard-fail on secrets and blocked personal patterns in messages/diffs; warn-only on commit format and uncited plan steps | Locally: the pre-push dispatcher runs the full script. CI: the reusable workflow — gitleaks plus the warnings tier; the pattern tier is local-only (see *The one hard rule*) |
 | **Plan & ADR formats** | `PLAN.md` (steps with stable IDs + checkboxes) and `adr/ADR-NNN.json` records | Copied into the project once by `repo-kit init`; then they belong to the project |
 | **Hooks** | `hooks/pre-push` — a dispatcher that runs every executable in `tools/checks/`; adding a tool to the toolkit = adding one script there | `repo-kit hooks` (also part of `init`) |
+| **Codebase map** | `tools/codebase_map.py` — a generated file tree + per-folder top-level functions/classes/exports + a folder-to-folder dependency sketch, stamped with the commit it describes and committed at `dev-resources/codebase-map.md`; the review report notes it loudly when the stamp goes stale | A project runs `repo-kit map` once and commits the result to adopt the map; the provisioned gate workflow's map-refresh job (`tools/map_refresh.py`) then keeps it fresh in CI — bot-authored commits touching that one file only — and `repo-kit map` remains the manual override |
+| **CodeRabbit (optional)** | `templates/coderabbit.yaml` + `templates/CODERABBIT-SETUP.md` — a comments-only config for the hosted CodeRabbit reviewer (every writing feature off, Learnings storage opted out) and its setup checklist: App install, repo selection, the training-terms disclosure in plain words, and the paid private-repo path. A hosted App's declared permissions cannot be narrowed by the installer, so comments-only is behaviour + repo selection + the ruleset — the checklist says so | `repo-kit init --coderabbit` seeds both files into the project (opt-in; the config is refused when `gh` reports the repo private, and seeded under a loud warning when visibility cannot be verified). The App install itself is a manual step on GitHub |
 
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.0`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target
@@ -65,6 +69,44 @@ inside this checkout) or, for CI, one workflow line:
   pattern-scanned against your list BEFORE it is written, and a
   match refuses the packet — nothing is written, copied or
   recorded until the matched content is removed.
+- **Packets speak plain language, and come in two tiers.** The
+  packet surface never asks for a raw hash: the remembered top
+  of the stack is the *base review packet* (`--show-base` says
+  what it is, `--set-base` sets it), `--list-commits` lists
+  recent commits numbered by headline, and `--from N` / `--pick`
+  start a packet at a commit chosen by headline. A first-ever
+  run with no base set refuses in plain language rather than
+  silently covering only the last commit. When a full packet
+  cannot fit everything in its character budget, the front end
+  produces an *index packet* instead — commit list, per-commit
+  stats, the changed-file tree, and a summaries section — which
+  always fits; the packet states on its face which parts the
+  tool produced deterministically and which are agent-produced
+  summaries, and `--expand PATH` delivers any file from the
+  tree in full. (`--base` remains the power-user path, its
+  output unchanged.)
+- **The codebase map lives in the repo — and CI keeps it fresh.**
+  `repo-kit map` generates `dev-resources/codebase-map.md` from
+  the committed tree — file tree, per-folder symbols, dependency
+  sketch — and the project commits it, so the map reaches every
+  agent and every human who opens the repo (unlike a map kept
+  in one sandbox). Nobody has to remember to regenerate it: the
+  provisioned gate workflow carries a map-refresh job that
+  regenerates the map on pull requests and pushes to main and
+  commits it back — authored by the CI bot, restricted to that
+  one file (the job fails loudly rather than commit anything
+  else), and converging in one pass, since a map-only commit
+  does not move the stamp. Where the workflow token cannot
+  write (a fork's pull request, say) the job notes that and
+  skips — the refresh is not a gate check and never fails one.
+  `repo-kit map` remains as the manual override. The map is
+  deterministic: regenerating on an unchanged tree rewrites
+  nothing, and the commit it stamps is the newest commit that
+  changed anything other than the map itself, so the standard
+  generate → commit → regenerate cycle is a no-op. It is a
+  regex-based discovery aid, labeled approximate on its face —
+  and it is never a gate: the pre-push review report notes a
+  stale map loudly, but a stale map never blocks a push.
 - **GitHub-side settings are applied by `repo-kit provision`.** Repo
   settings, security toggles and branch rulesets cannot live in a
   file, so provision applies the setup standard to `OWNER/REPO`
@@ -166,17 +208,41 @@ in personal mode, and nothing else:
    new to that remote — for a brand-new branch, what your
    remote-tracking refs say the server doesn't have yet. The
    ranges are kept in a shell variable, never a temp file.
-3. For each range it runs the four checks in order — patterns +
-   format reminders, gitleaks, file hygiene, shellcheck — each
+3. For each range it runs the eight checks in order — patterns +
+   format reminders, gitleaks, file hygiene, shellcheck, the
+   repo's own declared checks (the orchestration tier: the
+   repo's format-check / lint / build / test commands, run and
+   reported per command), osv-scanner (known-vulnerable
+   dependencies: the lockfiles at the range's tip, matched
+   against the live OSV database), duplication (a
+   report-first measurement: the clones jscpd finds among
+   the code files at the range's tip — reported, never
+   blocking, in v0.5), and complexity (a report-first join:
+   Lizard's per-function complexity for the functions the
+   range's added lines touch, joined with the project's own
+   coverage report into an attention list of complex,
+   under-tested functions, worst first, plus a diff-cover
+   leg — no composite score; reported, never blocking, in
+   v0.5) — each
    with its standard input closed, so no check can eat the ref
-   lines meant for the next range. The checks grade the range's
-   **committed blobs**, not your working tree: uncommitted edits
-   neither launder a bad commit nor block a good one.
+   lines meant for the next range. The first four checks grade
+   the range's **committed blobs**, not your working tree —
+   and so do osv-scanner, duplication and complexity, which
+   extract the tip's lockfiles and code files from the object
+   store: uncommitted edits neither launder a bad commit nor
+   block a good one. (Two stated exceptions: the orchestration
+   tier, whose repo-declared commands operate on the checkout
+   as they would in the repo's CI; and the complexity tier's
+   coverage report, which exists only in the working tree —
+   the tier is report-first and its report names every report
+   file it read.)
 4. A hard failure (a pattern match, a secret, a lint error in a
    committed shell script) fails the push. Warnings — commit
    format, plan-step reminders — never do.
-5. A check that **cannot run** — no pattern list, gitleaks or
-   shellcheck missing — is a *coverage gap*, not a skip: on a
+5. A check that **cannot run** — no pattern list, or the
+   gitleaks, shellcheck, osv-scanner or jscpd binary, or the
+   lizard package, missing — is a
+   *coverage gap*, not a skip: on a
    terminal it asks, per gap, whether to proceed (the answer
    lasts for that push only); with no terminal it fails the push
    and prints the remedy, including the one-push escape
@@ -191,6 +257,33 @@ in personal mode, and nothing else:
    (above): it shows you the matches, and a granted allowance is
    bound to the commit set you approved and consumed when the
    pattern tier applies it.
+7. Last, the dispatcher prints a **review report** for each
+   range (lines prefixed `report:`), assembled by the gate
+   itself: the bare-minimum-record header (Intent / Acceptance
+   criteria / Decisions — in CI these come from the PR
+   description; locally they print as NOT PROVIDED, never
+   fabricated), the gate's verdicts, an **attention list**
+   (blocking failures first, then security findings, then the
+   report-first tiers' findings in their own order — no
+   invented scores), a size signal (files and lines changed,
+   with the label thresholds printed beside it), a
+   blast-radius note (for Python and JavaScript/TypeScript:
+   how many files at the range tip import each changed file,
+   with the method stated), the decision records the range
+   touches (ADR titles, PLAN.md, cited plan steps — excerpted
+   mechanically, never summarized), and a **verification
+   stamp**: a structured record (also printed as one JSON
+   line) of the commit, the mode, the tool pins, and every
+   check's outcome — a check that did not run is listed as
+   skipped *with its reason*, including gaps you accepted for
+   the push, and a push where nothing ran says NO VERIFICATION
+   RAN in so many words. The stamp is assembled from the
+   dispatcher's own records of what it ran — never from files
+   the pushed tree supplies — so in agent mode it is the
+   evidence section of the return-path package. The report
+   observes; it never changes a verdict. In CI the same
+   report rides the format-checks step's output and step
+   summary, covering that step's own tiers.
 
 That is the whole path. Nothing phones home, nothing writes
 outside the repo's `.git` and the checks' own output.
@@ -458,7 +551,8 @@ scanner's input.
 ## Layout
 
 - `tools/` — renderer + gate checks + `checks/` dispatcher scripts
-  (pattern/format, gitleaks, file hygiene, shellcheck) +
+  (pattern/format, gitleaks, file hygiene, shellcheck, repo-checks,
+  osv-scanner, duplication, complexity) +
   `pattern_service.py`, the host-side scan service +
   `dependencies.txt`, the external-tool dependency manifest
 - `.github/workflows/` — the reusable workflows projects call

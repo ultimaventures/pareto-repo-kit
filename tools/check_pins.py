@@ -133,6 +133,21 @@ def main():
         r"workflows/(?:gate|dashboard)\.yml@(v[\d.]+)", readme)))
     check("README pin examples", readme_pins, [tag])
 
+    # The map-refresh jobs' tooling checkouts (ns-29
+    # amendment): the caller template's job and its self-gate
+    # mirror each check the tooling out at the release tag —
+    # the same pin in a third and fourth place, so it is
+    # verified like the others.
+    for rel, label in (
+            ("templates/workflows/gate.yml",
+             "map-refresh tooling ref (gate caller template)"),
+            (".github/workflows/self-gate.yml",
+             "map-refresh tooling ref (self-gate)")):
+        one(rel,
+            r"repository:\s*ultimaventures/pareto-repo-kit\s*\n"
+            r"\s*ref:\s*(v[\d.]+)",
+            label, tag)
+
     # External tools: the manifest is the home; gate.yml's inline
     # copies (needed for the workflow to be self-contained) must
     # agree with it.
@@ -170,7 +185,17 @@ def main():
                 ("shellcheck",
                  r"shellcheck/releases/download/v([\d.]+)/",
                  r'echo "([0-9a-f]{64})  '
-                 r'/tmp/shellcheck\.tar\.xz"')):
+                 r'/tmp/shellcheck\.tar\.xz"'),
+                ("osv-scanner",
+                 r"osv-scanner/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  /tmp/osv-scanner"'),
+                ("jscpd",
+                 r"jscpd/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  /tmp/jscpd\.tar\.gz"'),
+                ("cargo-llvm-cov",
+                 r"cargo-llvm-cov/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  '
+                 r'/tmp/cargo-llvm-cov\.tar\.gz"')):
             if name not in man:
                 check(f"{name} manifest row", "<missing>", "<present>")
                 continue
@@ -180,6 +205,23 @@ def main():
                   m.group(1) if m else "<no match>", version_want)
             check_hashes(".github/workflows/self-gate.yml",
                          self_gate, name, file_pat, hashes)
+
+        # pip-kind tools (the pre-commit-hooks precedent): no
+        # hashes exist to verify — the package index serves
+        # the pinned version — but self-gate's inline
+        # `pip install "name==X.Y.Z"` copies (both jobs carry
+        # them) must agree with the manifest's version.
+        for name in ("pre-commit-hooks", "lizard"):
+            if name not in man:
+                check(f"{name} manifest row", "<missing>",
+                      "<present>")
+                continue
+            version_want, _hashes = man[name]
+            found = sorted(set(re.findall(
+                r'pip install[^\n]*"' + re.escape(name)
+                + r'==([\d.]+)"', self_gate)))
+            check(f"{name} version (self-gate.yml vs "
+                  "manifest)", found, [version_want])
 
     # The empty-tree id: gate_common is the home; the shell
     # dispatcher's copy (it cannot import the module) must agree.

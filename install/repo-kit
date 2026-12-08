@@ -1,14 +1,31 @@
 #!/usr/bin/env python3
-"""repo-kit — the repo-tooling installer. ONE entry point, twelve jobs:
+"""repo-kit — the repo-tooling installer. ONE entry point, thirteen jobs:
 
-    repo-kit init  [--tooling PATH] [REPO]
+    repo-kit init  [--tooling PATH] [--remote URL] [--coderabbit] [REPO]
         Scaffold a repo from the tooling templates: PLAN.md,
         project.public.yaml, CONTRIBUTING.md, adr/ format files and the
         thin caller workflows — copying ONLY what belongs in a project
         repo — then merge the tooling block into .gitignore and install
         the hooks. Existing project CONTENT files are never overwritten;
         managed files (workflows) are only written when absent, so
-        re-running init is safe and reports what it skipped.
+        re-running init is safe and reports what it skipped. When
+        the directory is not inside a git repository yet, init
+        creates one (`git init`, announced) — a new project should
+        not have to know git comes first; --remote adds that URL
+        as the origin remote when the repo has none (an existing
+        origin is never overwritten). Init exits NON-ZERO when
+        the hook could not be installed (a foreign hook in the
+        way, or no git repo could be made), with the remedy in
+        the closing message — success is the only 0.
+        With --coderabbit (ns-22), init ALSO seeds the optional
+        CodeRabbit extra: a comments-only `.coderabbit.yaml` plus
+        CODERABBIT-SETUP.md, the setup checklist that states the
+        training terms in plain words before any install step.
+        The toggle is scoped to PUBLIC repos: when `gh` can see
+        that the repo is private, the config is refused (the
+        checklist still seeds — it carries the paid private-repo
+        path); when visibility cannot be verified, both files
+        seed under a loud warning. Off unless asked for.
 
     repo-kit hooks [--tooling PATH] [REPO]
         Install/refresh .git/hooks/pre-push (the dispatcher). This is
@@ -56,6 +73,20 @@
         of it (a stricter, hand-kept list); BOTH lists are
         local-only and never leave your machine (v0.4.9: the
         pattern tier does not run in CI).
+        With a REPO argument (or --lang/--adopt), setup ALSO runs
+        the defaults offer for that repo (ns-29 re-scope): for each
+        language the repo shows — or that you name — it installs
+        the ecosystem's standard formatter + linter + test runner
+        as filled, ready-to-use config, points the repo's
+        repo-kit.toml at them, and seeds four working example
+        tests; it can also adopt declarations the repo already has
+        (package.json scripts, Makefile targets) into
+        repo-kit.toml as pointers. Everything is additive — an
+        existing config is adopted or left, never overwritten.
+        Every prompt has a flag (--lang, --adopt, --no-defaults).
+        A plain interactive `repo-kit setup` in a terminal, run
+        inside a repo, chains into the offer for that repo after
+        the pattern interview.
 
     repo-kit provision OWNER/REPO [--variant A|B] [--dry-run]
         Apply the GitHub setup standard to a public repo through the
@@ -162,8 +193,37 @@
         --base REF starts one packet at a custom ref. Every packet is
         pattern-scanned before it is written, copied or recorded,
         and refused on a match (v0.4.8 fix pass, secondary review
-        item 12). All packet
+        item 12).
+        The plain-language front end (ns-27) needs no hashes: the
+        remembered top of the stack is the BASE REVIEW PACKET —
+        --show-base says what it is, --set-base N|REF sets it,
+        --list-commits lists recent commits numbered by headline,
+        --from N|REF starts a packet at a chosen commit, --pick
+        asks on the terminal. A first-ever run with no base set
+        refuses in plain language rather than silently covering
+        only the last commit. Packets are size-aware: when the
+        full packet cannot fit everything in the budget, the
+        front end produces an INDEX packet instead (commit list,
+        stats, changed-file tree, agent-produced summaries —
+        labeled as such; it always fits), and --expand PATH
+        delivers named files in full. --full pins the classic
+        shape; --base keeps it unasked. All packet
         options pass through: `repo-kit packet --help` shows them.
+
+    repo-kit map [REPO] [--ref REF] [--budget N]
+        (Re)generate the repo's codebase map (ns-28) at
+        dev-resources/codebase-map.md: the file tree, a per-folder
+        map of top-level functions/classes/exports, and a
+        per-folder dependency sketch — generated from the
+        COMMITTED tree at --ref (default HEAD), stamped with the
+        commit it describes, deterministic (regenerating on an
+        unchanged tree rewrites nothing). The map is committed
+        into the repo so every agent and human who opens it finds
+        a current map of what exists; the pre-push review report
+        notes it loudly when the stamp goes stale. The map is a
+        regex-based discovery aid, labeled approximate on its
+        face — never a gate: no check runs it and a stale map
+        never blocks a push.
 
 --tooling names a local tooling checkout; templates come from the
 local tooling checkout (templates/ + install/ + hooks/).
@@ -200,6 +260,27 @@ try:
 except Exception as _gc_exc:  # noqa: BLE001 — any import failure
     gate_common = None
     _GATE_COMMON_IMPORT_ERROR = _gc_exc
+
+# The defaults-offer engine (tools/defaults_offer.py) gets the
+# same guarded treatment: only the setup offer needs it, and a
+# damaged checkout must not take the recovery commands down
+# with it (see _require_defaults_offer).
+try:
+    import defaults_offer  # noqa: E402
+    _DEFAULTS_OFFER_IMPORT_ERROR = None
+except Exception as _do_exc:  # noqa: BLE001 — any import failure
+    defaults_offer = None
+    _DEFAULTS_OFFER_IMPORT_ERROR = _do_exc
+
+# The codebase-map engine (tools/codebase_map.py) gets the
+# same guarded treatment: only `repo-kit map` needs it (see
+# _require_codebase_map).
+try:
+    import codebase_map  # noqa: E402
+    _CODEBASE_MAP_IMPORT_ERROR = None
+except Exception as _cm_exc:  # noqa: BLE001 — any import failure
+    codebase_map = None
+    _CODEBASE_MAP_IMPORT_ERROR = _cm_exc
 
 CONTENT_FILES = ["PLAN.md", "project.public.yaml", "CONTRIBUTING.md"]
 ADR_FILES = ["adr/ADR-FORMAT.md", "adr/ADR-000-template.json"]
@@ -266,6 +347,11 @@ def merge_gitignore(tooling, repo):
 
 
 def install_hooks(tooling, repo):
+    # Returns the outcome — "installed", "unchanged",
+    # "refused" (a foreign hook bars the way) or "skipped"
+    # (not a git repo) — so a caller's closing report can
+    # tell the truth about whether the gate is in place
+    # (v0.5 preface, item O).
     # --git-common-dir, not --git-dir (v0.4.8, pass 4): in a
     # linked worktree or a submodule, --git-dir names the
     # worktree's private git dir, whose hooks/ git never reads —
@@ -276,7 +362,7 @@ def install_hooks(tooling, repo):
         capture_output=True, text=True)
     if git_dir.returncode != 0:
         say("not a git repo — run `git init` first; hooks skipped")
-        return
+        return "skipped"
     hooks_dir = os.path.join(repo, git_dir.stdout.strip(), "hooks")
     os.makedirs(hooks_dir, exist_ok=True)
     dst = os.path.join(hooks_dir, "pre-push")
@@ -296,14 +382,15 @@ def install_hooks(tooling, repo):
         if "repo-tooling pre-push dispatcher" not in current:
             say("REFUSED: .git/hooks/pre-push exists and is not the "
                 "repo-tooling dispatcher — merge it by hand, not replaced")
-            return
+            return "refused"
         if current == baked:
             say("pre-push hook unchanged")
-            return
+            return "unchanged"
     with open(dst, "w", encoding="utf-8") as fh:
         fh.write(baked)
     os.chmod(dst, 0o755)
     say("installed .git/hooks/pre-push (dispatcher)")
+    return "installed"
 
 
 def _ask(prompt):
@@ -374,6 +461,36 @@ def _require_gate_common():
     return gate_common
 
 
+def _require_defaults_offer():
+    """Return tools/defaults_offer.py, or fail clearly — the
+    same pattern as _require_gate_common. Only the setup
+    defaults offer needs the engine."""
+    if defaults_offer is None:
+        say("tools/defaults_offer.py is missing or could not "
+            "be imported, so the defaults offer cannot run"
+            + (f" ({_DEFAULTS_OFFER_IMPORT_ERROR})"
+               if _DEFAULTS_OFFER_IMPORT_ERROR else "")
+            + ". Restore defaults_offer.py in the tooling "
+            "checkout's tools/ directory and re-run.")
+        raise SystemExit(2)
+    return defaults_offer
+
+
+def _require_codebase_map():
+    """Return tools/codebase_map.py, or fail clearly — the
+    same pattern as _require_gate_common. Only `repo-kit
+    map` needs the engine."""
+    if codebase_map is None:
+        say("tools/codebase_map.py is missing or could not "
+            "be imported, so the codebase map cannot run"
+            + (f" ({_CODEBASE_MAP_IMPORT_ERROR})"
+               if _CODEBASE_MAP_IMPORT_ERROR else "")
+            + ". Restore codebase_map.py in the tooling "
+            "checkout's tools/ directory and re-run.")
+        raise SystemExit(2)
+    return codebase_map
+
+
 def _sanitize(text):
     """Make a line safe to print on the owner's terminal: escape
     every non-printable / non-ASCII character (ANSI escapes, control
@@ -413,6 +530,240 @@ def _load_patterns_tagged(paths):
 
 
 def cmd_setup(tooling, args):
+    """Setup's two interviews. The pattern-list interview is
+    the original (below, _setup_patterns). The DEFAULTS OFFER
+    (ns-29 re-scope, owner 2026-12-07) is the per-repo half:
+    it runs when the invocation names a repo — a positional
+    REPO, --lang or --adopt — and, for a plain interactive
+    run in a terminal inside a repo, chains after a
+    successful pattern interview (the re-ask rule: the
+    offer is presented on every setup run; scripted runs —
+    any flag, a pipe, CI — never chain)."""
+    if args.repo is not None or args.lang or args.adopt:
+        rc = _cmd_defaults_offer(os.path.abspath(args.repo or "."),
+                                 args)
+        if _pattern_answers_given(args):
+            prc = _setup_patterns(tooling, args)
+            if rc == 0:
+                rc = prc
+        return rc
+    rc = _setup_patterns(tooling, args)
+    if rc == 0 and not args.no_defaults \
+            and not _pattern_answers_given(args) \
+            and sys.stdin.isatty():
+        probe = subprocess.run(["git", "rev-parse", "--git-dir"],
+                               capture_output=True, text=True)
+        if probe.returncode == 0:
+            orc = _cmd_defaults_offer(os.path.abspath("."), args)
+            if orc != 0:
+                return orc
+    return rc
+
+
+def _pattern_answers_given(args):
+    return any([args.email, args.domain, args.handle, args.name,
+                args.age_key, args.no_gmail, args.no_tailnet,
+                args.no_paths])
+
+
+def _cmd_defaults_offer(repo, args):
+    """The defaults offer interview for one repo (the engine
+    is tools/defaults_offer.py; the pre-push prompt in
+    tools/repo_adopt.py drives the same engine)."""
+    do = _require_defaults_offer()
+    if args.no_defaults:
+        say("defaults offer skipped (--no-defaults) — nothing "
+            "written.")
+        return 0
+    probe = subprocess.run(["git", "-C", repo, "rev-parse",
+                            "--git-dir"], capture_output=True,
+                           text=True)
+    if probe.returncode != 0:
+        say(f"{repo} is not inside a git repository — the "
+            "defaults offer sets up a project's repo. Run "
+            "`repo-kit init` there first, then `repo-kit "
+            "setup` in it.")
+        return 2
+    if args.lang:
+        langs = []
+        for raw in args.lang:
+            lang = do.canon_language(raw)
+            if lang is None:
+                say(f"unknown language '{raw}' — the sets are: "
+                    + ", ".join(do.LANGUAGES)
+                    + " (aliases: py, js, ts).")
+                return 2
+            if lang not in langs:
+                langs.append(lang)
+        return _offer_apply_and_close(repo, langs,
+                                      adopt=args.adopt)
+    if args.adopt:
+        return _offer_apply_and_close(repo, [], adopt=True)
+    # Interactive: show the current state, ask adoption
+    # first, then the language question (the re-ask rule:
+    # asked on every run, current sets shown, one keystroke
+    # to accept). Setup OUTPUT (files) is written only at
+    # the end, once every answer is in — an input that ends
+    # mid-interview aborts with no files written. ONE
+    # exception, deliberate: a "no" to adoption is recorded
+    # the moment it is answered — a decline is an answer,
+    # not setup output, and recording it at once is what
+    # stops the pre-push prompt re-asking after a crash or
+    # a closed input. The abort messages below therefore
+    # say exactly what was and was not written.
+    decls, sets, error = do.read_toml_state(repo)
+    if error is not None:
+        say(f"repo-kit.toml {error} — fix or remove it, then "
+            "re-run setup. Nothing was written.")
+        return 1
+    detected = do.detect_languages(repo)
+    cands, _cerr = do.adoption_candidates(repo)
+    print(f"repo-kit setup — project defaults for {repo}")
+    print("Languages (detected from the repo's marker files):")
+    for lang in do.LANGUAGES:
+        marks = []
+        if lang in detected:
+            marks.append(f"detected ({detected[lang]})")
+        if lang in sets:
+            marks.append("defaults installed")
+        print(f"  {do.LANGUAGE_NAMES[lang]:22} "
+              + (" — ".join(marks) if marks else ""))
+    adopt = False
+    declines_recorded = False
+    if cands:
+        print("Declarations this repo already has, not yet in "
+              "repo-kit.toml:")
+        for slot in do.SLOTS:
+            if slot in cands:
+                where, invoke = cands[slot]
+                print(f"  {slot}: {where} — adopt as "
+                      f"{slot} = \"{invoke}\"")
+        answer = _ask("Adopt these into repo-kit.toml? [Y/n] ")
+        if answer is None:
+            say("setup aborted — the input ended before every "
+                "question was answered, so NOTHING was "
+                "written. Run setup in a terminal, or pass "
+                "the answers as flags (--lang NAME, --adopt, "
+                "--no-defaults).")
+            return 2
+        adopt = answer.lower() not in ("n", "no")
+        if not adopt:
+            do.add_declines(repo, [f"decl:{s}" for s in cands])
+            declines_recorded = True
+            print("  Noted — the pre-push prompt will not ask "
+                  "about these again; re-running setup can "
+                  "still adopt them.")
+    raw = _ask("Languages to set up — names or numbers, "
+               "comma-separated (" +
+               ", ".join(f"{i + 1}={do.LANGUAGE_NAMES[lang]}"
+                         for i, lang in
+                         enumerate(do.LANGUAGES)) +
+               "); Enter keeps the current sets, 'none' "
+               "skips: ")
+    if raw is None:
+        if declines_recorded:
+            say("setup aborted — the input ended before the "
+                "language question was answered. Your 'no' to "
+                "adoption WAS recorded (the pre-push prompt "
+                "will not ask about those declarations again); "
+                "nothing else was written. Run setup in a "
+                "terminal, or pass the answers as flags "
+                "(--lang NAME, --adopt, --no-defaults).")
+        else:
+            say("setup aborted — the input ended before every "
+                "question was answered, so NOTHING was "
+                "written. Run setup in a terminal, or pass "
+                "the answers as flags (--lang NAME, --adopt, "
+                "--no-defaults).")
+        return 2
+    langs = []
+    if raw and raw.lower() != "none":
+        for token in raw.replace(",", " ").split():
+            lang = None
+            if token.isdigit() and \
+                    1 <= int(token) <= len(do.LANGUAGES):
+                lang = do.LANGUAGES[int(token) - 1]
+            else:
+                lang = do.canon_language(token)
+            if lang is None:
+                say(f"unknown language '{token}' — the sets "
+                    "are: " + ", ".join(do.LANGUAGES) + ". "
+                    + ("Your 'no' to adoption WAS recorded; "
+                       "nothing else was written."
+                       if declines_recorded else
+                       "Nothing was written."))
+                return 2
+            if lang not in langs:
+                langs.append(lang)
+    return _offer_apply_and_close(repo, langs, adopt=adopt)
+
+
+def _offer_apply_and_close(repo, langs, adopt):
+    """Apply the offer (adoption and/or installs) through
+    the engine and print the guided-setup closing: what was
+    written, where, that it can be hand-edited, and the one
+    next step."""
+    do = _require_defaults_offer()
+    written, notes, next_steps = [], [], []
+    try:
+        if adopt:
+            cands, error = do.adoption_candidates(repo)
+            if error is not None:
+                say(f"repo-kit.toml {error} — nothing was "
+                    "written.")
+                return 1
+            if cands:
+                w, n = do.apply_adoption(repo, list(cands))
+                written += w
+                notes += n
+            else:
+                notes.append("adoption: no unadopted "
+                             "ecosystem declarations found")
+        if langs:
+            w, n, s = do.apply_install(repo, langs)
+            written += w
+            notes += n
+            next_steps += s
+    except do.OfferError as exc:
+        say(f"the defaults offer stopped: {exc}")
+        return 1
+    print()
+    print("=" * 64)
+    if written:
+        print("Defaults setup complete.")
+        print("  Wrote:")
+        for line in written:
+            print(f"    {line}")
+    else:
+        print("Defaults: nothing to write — the requested "
+              "sets are already in place (installing is "
+              "additive; nothing is ever reinstalled or "
+              "overwritten).")
+    for line in notes:
+        print(f"  Note: {line}")
+    print(f"  Where:    the files above live in {repo} — "
+          "repo-kit.toml at its")
+    print("  root is the one file the pre-push gate reads; "
+          "the rest are the")
+    print("  ecosystem's own files (package.json, "
+          "pyproject.toml, …).")
+    print("  Edit them anytime: they are plain config — "
+          "your edits ARE the")
+    print("  configuration; re-running setup never "
+          "overwrites them. To change")
+    print("  the sets themselves, re-run `repo-kit setup .` "
+          "and pick again.")
+    for step in next_steps:
+        print(f"  Next step: {step}")
+    if written and not next_steps:
+        print("  Next step: commit the new files — from the "
+              "next push, the")
+        print("  gate runs the declared checks.")
+    print("=" * 64)
+    return 0
+
+
+def _setup_patterns(tooling, args):
     out = os.path.join(tooling, "patterns-relaxed.txt")
     if os.path.exists(out) and not args.force:
         say("patterns-relaxed.txt already exists in the tooling "
@@ -578,6 +929,12 @@ def cmd_setup(tooling, args):
 ENV_TOOLS = [
     ("gitleaks", ["gitleaks", "version"], "secret scanning"),
     ("shellcheck", ["shellcheck", "--version"], "shell script linting"),
+    ("osv-scanner", ["osv-scanner", "--version"],
+     "dependency vulnerability scanning"),
+    ("jscpd", ["jscpd", "--version"],
+     "duplication measurement (report-first)"),
+    ("lizard", ["lizard", "--version"],
+     "complexity + coverage join (report-first)"),
     ("zizmor", ["zizmor", "--version"], "Actions workflow security lint"),
     ("actionlint", ["actionlint", "--version"], "Actions workflow lint"),
     ("check-merge-conflict", ["check-merge-conflict", "--help"],
@@ -1334,7 +1691,149 @@ def cmd_override(tooling, args):
     return 0
 
 
-def cmd_init(tooling, repo):
+def _ensure_git_repo(repo):
+    """True when REPO is (now) inside a git repository.
+
+    Item P (v0.5, owner-ruled 2026-12-07): init is the
+    "start a project" command, so a directory that is not
+    in a repo yet gets one — git comes first only because
+    the hook needs it, and a brand-new project should not
+    have to know that. Announced plainly, with the
+    add-a-remote step, when init creates it."""
+    probe = subprocess.run(["git", "-C", repo, "rev-parse",
+                            "--git-dir"],
+                           capture_output=True, text=True)
+    if probe.returncode == 0:
+        return True
+    made = subprocess.run(["git", "init", "-q", repo],
+                          capture_output=True, text=True)
+    if made.returncode == 0:
+        say("created a git repository here (`git init`) — the "
+            "gate hook needs one. The repo is local-only until "
+            "you add a remote, whenever you're ready: "
+            "`git remote add origin <url>`")
+        return True
+    tail = (made.stderr.strip().splitlines() or [""])[-1]
+    say(f"`git init` failed here ({tail}) — hook installation "
+        "will be skipped")
+    return False
+
+
+def _origin_url(repo):
+    """The repo's origin URL, or None when it has none."""
+    proc = subprocess.run(["git", "-C", repo, "remote",
+                           "get-url", "origin"],
+                          capture_output=True, text=True)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _repo_visibility(repo):
+    """'public' / 'private' for the repo's GitHub origin, or
+    None when that cannot be known from here: no origin remote,
+    a non-GitHub origin, no `gh` on PATH, or the API call
+    failing. Callers must treat None as UNKNOWN, never as
+    public — the CodeRabbit toggle's scope check (ns-22) is
+    only as strong as this probe, and its messages say so."""
+    url = _origin_url(repo)
+    if not url:
+        return None
+    m = re.search(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?$",
+                  url.strip())
+    if not m or not shutil.which("gh"):
+        return None
+    rc, out, _err = _gh_api("GET", f"repos/{m.group(1)}/{m.group(2)}")
+    if rc != 0:
+        return None
+    try:
+        private = json.loads(out)["private"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if private is True:
+        return "private"
+    if private is False:
+        return "public"
+    return None
+
+
+def _seed_coderabbit(tooling, repo):
+    """The CodeRabbit extra (ns-22), seeded by
+    `init --coderabbit`: the setup checklist always (it carries
+    both the free public path and the paid private path), the
+    comments-only config only when the repo is public or its
+    visibility is unknown. A repo KNOWN to be private gets the
+    checklist and a loud refusal of the config — the toggle is
+    scoped to public repos because the free tier is, and
+    CodeRabbit's privacy policy says it trains on open-source
+    code. Seeding never changes init's exit contract (item Q:
+    only the hook decides that); a refusal here is a message,
+    not a failure of init."""
+    copy_if_absent(os.path.join(tooling, "templates",
+                                "CODERABBIT-SETUP.md"),
+                   os.path.join(repo, "CODERABBIT-SETUP.md"),
+                   "CODERABBIT-SETUP.md")
+    vis = _repo_visibility(repo)
+    if vis == "private":
+        say("NOT seeded: .coderabbit.yaml — `gh` reports this "
+            "repo is PRIVATE, and the CodeRabbit toggle is "
+            "scoped to public repos: the free tier covers "
+            "public code, and CodeRabbit's privacy policy says "
+            "it uses open-source code to train its systems. "
+            "CODERABBIT-SETUP.md IS seeded — its private-repo "
+            "section covers the paid path, if you want it, with "
+            "the same comments-only config. Nothing else about "
+            "this init changes.")
+        return
+    copy_if_absent(os.path.join(tooling, "templates",
+                                "coderabbit.yaml"),
+                   os.path.join(repo, ".coderabbit.yaml"),
+                   ".coderabbit.yaml")
+    if vis == "public":
+        say("CodeRabbit: .coderabbit.yaml seeded (comments-only) "
+            "— `gh` reports this repo is public, which is what "
+            "the free tier covers. Read CODERABBIT-SETUP.md "
+            "BEFORE installing the CodeRabbit app: it states "
+            "the training terms and the Learnings opt-out in "
+            "plain words.")
+    else:
+        say("CodeRabbit: .coderabbit.yaml seeded (comments-only) "
+            "— WARNING: repo-kit could not verify whether this "
+            "repo is public (no GitHub origin remote, no `gh` "
+            "on PATH, or the API call failed), so the toggle's "
+            "scope check could not run. The CodeRabbit free "
+            "tier is for PUBLIC repos only, and its privacy "
+            "policy says CodeRabbit uses open-source code to "
+            "train its systems. If this repo is private — or "
+            "becomes private — do not install the app on the "
+            "free tier: delete .coderabbit.yaml and follow the "
+            "private-repo (paid) section of "
+            "CODERABBIT-SETUP.md instead.")
+
+
+def cmd_init(tooling, repo, remote=None, coderabbit=False):
+    # Item P: make the repo first (when there isn't one) and
+    # apply --remote BEFORE the seeding below — the
+    # CODEOWNERS step further down reads the origin remote
+    # to infer the owner, so a remote given here is one it
+    # can see.
+    _ensure_git_repo(repo)
+    if remote:
+        existing = _origin_url(repo)
+        if existing is None:
+            added = subprocess.run(
+                ["git", "-C", repo, "remote", "add", "origin",
+                 remote], capture_output=True, text=True)
+            if added.returncode == 0:
+                say(f"added remote origin: {remote}")
+            else:
+                say("could not add the origin remote — add it "
+                    "later with `git remote add origin <url>`")
+        elif existing != remote:
+            say(f"origin already points at {existing} — leaving "
+                "it as-is; the --remote value was NOT applied "
+                "(repo-kit never overwrites a remote)")
+        else:
+            say("origin already points at the --remote URL — "
+                "unchanged")
     for rel in CONTENT_FILES + ADR_FILES:
         copy_if_absent(os.path.join(tooling, "templates", rel),
                        os.path.join(repo, rel), rel)
@@ -1400,13 +1899,64 @@ def cmd_init(tooling, repo):
         os.makedirs(os.path.join(repo, "review", sub), exist_ok=True)
     say("review/ seeded: packets + feedback folders (local-only — "
         "everything under review/ except its .gitignore is ignored)")
+    if coderabbit:
+        _seed_coderabbit(tooling, repo)
     merge_gitignore(tooling, repo)
-    install_hooks(tooling, repo)
+    # Captured BEFORE install_hooks, not re-probed in the
+    # closing: whether the repo has a remote cannot change
+    # during the rest of init (init only adds one, above),
+    # and the closing stays free of further git calls.
+    has_remote = _origin_url(repo) is not None
+    hook_status = install_hooks(tooling, repo)
+    # The closing must not claim success the hook install
+    # did not earn (v0.5 preface, item O): up to v0.4.9 this
+    # printed "done" unconditionally, so a refused or
+    # skipped hook still left the user believing pushes
+    # were gated when they were not. Item Q adds the exit
+    # contract to match: refused/skipped return 1.
+    if hook_status == "refused":
+        # Item Q (v0.5, owner-ruled 2026-12-07): a refusal
+        # is a FAILURE exit, not a "done" with an asterisk —
+        # automation wrapping init must be able to tell the
+        # gate is not in place without reading English. The
+        # closing ends with the concrete next steps.
+        say("NOT done: the pre-push gate hook was NOT "
+            "installed (see the REFUSED line above). The "
+            "hook already at .git/hooks/pre-push is not "
+            "repo-kit's — it is yours (or another tool's), "
+            "and repo-kit will not overwrite it. The content "
+            "above was seeded, but pushes from this repo are "
+            "NOT gated. Next steps: move the existing hook "
+            "aside (`mv .git/hooks/pre-push "
+            ".git/hooks/pre-push.bak`), then re-run "
+            "`repo-kit init` — re-running is safe, and "
+            "everything already seeded is left as-is. Or "
+            "merge the dispatcher into that hook by hand "
+            "instead.")
+        return 1
+    if hook_status == "skipped":
+        # Item Q: same failure exit. With item P this is
+        # reachable only when `git init` itself could not
+        # make a repo here.
+        say("NOT done: the pre-push gate hook was skipped — "
+            "this directory is not a git repo and `git init` "
+            "did not succeed here (see above). The content "
+            "above was seeded, but nothing is gated. Next "
+            "steps: run `git init` here yourself, then "
+            "re-run `repo-kit init` — re-running is safe.")
+        return 1
     say("done. Next: edit project.public.yaml + PLAN.md, then run "
         "`repo-kit provision` — it applies the GitHub setup "
         "standard (settings + ruleset) and, because this repo has "
         "a dashboard workflow, sets Pages to source from GitHub "
         "Actions. No manual repo settings remain.")
+    # Item P: a repo with no remote leaves the user one
+    # step short of provision/push with no pointer at it —
+    # answer "how do I add it later" in the tool itself.
+    if not has_remote:
+        say("This repo has no remote yet — when you want one: "
+            "`git remote add origin <url>`, then push. You can "
+            "add it at any time; nothing above depends on it.")
     # The variant choice, at the selection point (v0.4.9,
     # owner-ruled): init is the install moment — the user
     # reads this once, when they are about to pick, instead
@@ -1421,11 +1971,19 @@ def cmd_init(tooling, repo):
         "as you (your token or your session). It can rewrite "
         "these rules itself, and then the guardrails cannot "
         "protect you.")
+    return 0
 
 
 def _git_dir(repo):
-    out = subprocess.run(["git", "-C", repo, "rev-parse", "--git-dir"],
-                         capture_output=True, text=True)
+    # --git-common-dir, not --git-dir, matching install_hooks
+    # (v0.5 preface, item K): in a linked worktree --git-dir
+    # names the worktree's private git dir, but the hook
+    # install placed lives in the common dir's hooks/ — an
+    # uninstall run from a worktree looked in the private
+    # dir, found nothing, and left the gate hook installed.
+    out = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--git-common-dir"],
+        capture_output=True, text=True)
     if out.returncode != 0:
         return None
     return os.path.join(repo, out.stdout.strip())
@@ -1437,8 +1995,14 @@ CHECK_NAMES = {
     "hygiene": "30-file-hygiene.sh",
     "file-hygiene": "30-file-hygiene.sh",
     "shellcheck": "40-shellcheck.sh",
+    "repo-checks": "50-repo-checks.sh",
+    "osv-scanner": "60-osv-scanner.sh",
+    "duplication": "70-duplication.sh",
+    "complexity": "80-complexity.sh",
 }
-CANONICAL_CHECKS = ["patterns", "gitleaks", "hygiene", "shellcheck"]
+CANONICAL_CHECKS = ["patterns", "gitleaks", "hygiene", "shellcheck",
+                    "repo-checks", "osv-scanner", "duplication",
+                    "complexity"]
 
 
 def _canon_check(name):
@@ -1465,6 +2029,59 @@ def _disabled_checks(repo):
         if c and c not in current:
             current.append(c)
     return current
+
+
+def cmd_map(tooling, repo, args):
+    """repo-kit map [REPO] [--ref REF] [--budget N] —
+    (re)generate this repo's codebase map (ns-28) at
+    dev-resources/codebase-map.md: the file tree, a
+    per-folder map of top-level functions/classes/exports,
+    and a per-folder dependency sketch, generated from the
+    COMMITTED tree at --ref (default HEAD) and stamped with
+    the commit it describes. Deterministic — regenerating
+    on an unchanged tree rewrites nothing. The map is a
+    discovery aid committed into the repo so every agent
+    and human who opens it finds a current map; the
+    pre-push report notes it loudly when the stamp goes
+    stale. The engine is tools/codebase_map.py."""
+    if _git_dir(repo) is None:
+        say("not a git repo — run this inside a repository")
+        return 2
+    cm = _require_codebase_map()
+    try:
+        text, described, info = cm.generate_map(
+            repo, ref=args.ref, budget=args.budget)
+    except cm.MapFailure as exc:
+        say(f"the codebase map cannot be generated: {exc}")
+        return 2
+    out = os.path.join(repo, cm.MAP_PATH)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    existing = ""
+    if os.path.exists(out):
+        existing = open(out, encoding="utf-8").read()
+    if existing == text:
+        say(f"{cm.MAP_PATH} is already current — it "
+            f"describes commit {described[:12]} and nothing "
+            "in the code has changed since")
+        return 0
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    say(f"wrote {cm.MAP_PATH} — the file tree, per-folder "
+        f"symbols and the dependency sketch for "
+        f"{info['files']} file(s), {info['chars']} "
+        "character(s)")
+    say(f"it describes commit {described} (the newest "
+        "commit that changed anything other than the map "
+        "itself; uncommitted working-tree changes are not "
+        "in it)")
+    if info["omitted"]:
+        say("the character budget cut symbol detail for "
+            + ", ".join(info["omitted"])
+            + " — the map's closing notes name them, and "
+            "--budget raises the cap")
+    say("next step: commit the result — "
+        f"git add {cm.MAP_PATH} && git commit")
+    return 0
 
 
 def cmd_checks(tooling, repo, args):
@@ -1520,9 +2137,12 @@ def cmd_uninstall(tooling, repo):
     in THIS repo. A gating tool that cannot be cleanly removed
     will be removed badly, so this is a first-class command: it
     takes out the hook (only when it is verifiably ours), the
-    .gitignore block, the override state, the disable list, and
-    any workflow file still byte-identical to its template — and
-    it reports, by name, everything it deliberately leaves."""
+    .gitignore block, the override state (the common dir's copy
+    and any linked worktree's — item R), the disable list, and
+    any workflow file still byte-identical to its template (the
+    seeded .coderabbit.yaml, ns-22, is treated the same way) —
+    and it reports, by name, everything it deliberately
+    leaves."""
     git_dir = _git_dir(repo)
     if git_dir is None:
         say("not a git repo — nothing to uninstall")
@@ -1543,6 +2163,43 @@ def cmd_uninstall(tooling, repo):
     if os.path.exists(ovr):
         os.remove(ovr)
         removed.append("the stored owner-override state")
+    # Item R (v0.5, owner-ruled 2026-12-07): the removal
+    # above covers grants made from the MAIN worktree (its
+    # --git-dir IS the common dir). A grant made from a
+    # LINKED worktree lives in that worktree's private git
+    # dir (.git/worktrees/<name>/) — cmd_override writes it
+    # via --git-dir, deliberately per-worktree — so sweep
+    # every worktree's git dir for the same filename, or
+    # uninstall leaves repo-kit state behind for a user to
+    # find later and wonder what else was missed. The
+    # filename is repo-kit-specific and lives inside git's
+    # own directories; nothing else is touched.
+    wt_list = subprocess.run(
+        ["git", "-C", repo, "worktree", "list", "--porcelain"],
+        capture_output=True, text=True)
+    if wt_list.returncode == 0:
+        seen = {os.path.realpath(git_dir)}
+        for line in wt_list.stdout.splitlines():
+            if not line.startswith("worktree "):
+                continue
+            wt = line[len("worktree "):].strip()
+            gd = subprocess.run(
+                ["git", "-C", wt, "rev-parse", "--git-dir"],
+                capture_output=True, text=True)
+            if gd.returncode != 0:
+                continue
+            wdir = gd.stdout.strip()
+            if not os.path.isabs(wdir):
+                wdir = os.path.join(wt, wdir)
+            wdir = os.path.realpath(wdir)
+            if wdir in seen:
+                continue
+            seen.add(wdir)
+            wovr = os.path.join(wdir, "repokit-override.json")
+            if os.path.exists(wovr):
+                os.remove(wovr)
+                removed.append("the stored owner-override "
+                               f"state (linked worktree {wt})")
     out = subprocess.run(["git", "-C", repo, "config", "--get",
                           "repokit.disabled-checks"],
                          capture_output=True, text=True)
@@ -1582,6 +2239,21 @@ def cmd_uninstall(tooling, repo):
                 say(f"left in place: .github/workflows/{name} — "
                     "it differs from the template (edited since "
                     "install, so it's yours now)")
+    # The CodeRabbit config (ns-22) is managed config like the
+    # workflows, not content like the checklist: out when still
+    # byte-identical to its template, left and named when edited.
+    cr_path = os.path.join(repo, ".coderabbit.yaml")
+    cr_tmpl = os.path.join(tooling, "templates", "coderabbit.yaml")
+    if os.path.exists(cr_path):
+        if os.path.exists(cr_tmpl) and \
+                open(cr_path, "rb").read() == \
+                open(cr_tmpl, "rb").read():
+            os.remove(cr_path)
+            removed.append(".coderabbit.yaml (unmodified template)")
+        else:
+            say("left in place: .coderabbit.yaml — it differs "
+                "from the template (edited since install, so "
+                "it's yours now)")
     for d in (os.path.join(repo, ".github", "workflows"),
               os.path.join(repo, ".github")):
         try:
@@ -1601,7 +2273,11 @@ def cmd_uninstall(tooling, repo):
         say("nothing of repo-kit's was installed in this repo")
     say("deliberately left: PLAN.md, project.public.yaml, "
         "CONTRIBUTING.md, adr/ and review/ (your content once "
-        "created); the pattern lists in the tooling checkout "
+        "created); CODERABBIT-SETUP.md, if seeded (the checklist "
+        "is yours once created — and the CodeRabbit GitHub App "
+        "installation itself, which repo-kit never installs: "
+        "remove it from the repo's GitHub settings); the pattern "
+        "lists in the tooling checkout "
         "(shared by all repos); and anything `repo-kit provision` "
         "set on GitHub (ruleset, Pages, repo settings) "
         "— repo-kit has no unprovision; those live in the repo's "
@@ -2069,17 +2745,45 @@ def main(argv=None):
                             metavar="{init,hooks,uninstall,checks,"
                                     "enforce,env,setup,provision,"
                                     "override,pattern-service,"
-                                    "allow-oversize,packet}")
+                                    "allow-oversize,packet,map}")
     for name in ("init", "hooks", "uninstall"):
         sp = sub.add_parser(name)
         sp.add_argument("repo", nargs="?", default=".")
         sp.add_argument("--tooling", default=default_tooling)
+        if name == "init":
+            sp.add_argument("--remote", default=None,
+                            help="add this URL as the repo's origin "
+                                 "remote (only when the repo has no "
+                                 "origin yet; an existing origin is "
+                                 "never overwritten)")
+            sp.add_argument("--coderabbit", action="store_true",
+                            help="also seed the optional CodeRabbit "
+                                 "extra (ns-22): a comments-only "
+                                 ".coderabbit.yaml plus the "
+                                 "CODERABBIT-SETUP.md checklist. "
+                                 "Scoped to public repos — refused "
+                                 "when `gh` reports the repo private, "
+                                 "seeded under a loud warning when "
+                                 "visibility cannot be verified")
+    sp = sub.add_parser("map")
+    sp.add_argument("repo", nargs="?", default=".")
+    sp.add_argument("--tooling", default=default_tooling)
+    sp.add_argument("--ref", default="HEAD",
+                    help="the ref to map (default HEAD; the map "
+                         "describes the newest code commit at "
+                         "or before it)")
+    sp.add_argument("--budget", type=int,
+                    default=codebase_map.DEFAULT_BUDGET
+                    if codebase_map else 65536,
+                    help="character budget for the map "
+                         "(default 65536)")
     sp = sub.add_parser("checks")
     sp.add_argument("repo", nargs="?", default=".")
     sp.add_argument("--tooling", default=default_tooling)
     sp.add_argument("--off", action="append", default=[],
                     help="disable a check for this repo (patterns, "
-                         "gitleaks, hygiene, shellcheck)")
+                         "gitleaks, hygiene, shellcheck, repo-checks, "
+                         "osv-scanner, duplication, complexity)")
     sp.add_argument("--on", action="append", default=[],
                     help="re-enable a check for this repo")
     sp = sub.add_parser("env")
@@ -2088,9 +2792,31 @@ def main(argv=None):
                     help="install/refresh hooks in every git repo under "
                          "this directory (dev-container entrypoint use)")
     sp = sub.add_parser("setup")
+    sp.add_argument("repo", nargs="?", default=None,
+                    help="also run the defaults offer for this "
+                         "repo (its language/tooling setup); "
+                         "without it, setup is the pattern-list "
+                         "interview, chaining into the offer "
+                         "only for an interactive run inside a "
+                         "repo")
     sp.add_argument("--tooling", default=default_tooling)
     sp.add_argument("--force", action="store_true",
                     help="replace an existing patterns-relaxed.txt")
+    sp.add_argument("--lang", action="append", default=[],
+                    metavar="NAME",
+                    help="defaults offer: install this "
+                         "language's standard set without "
+                         "asking (repeatable: python, "
+                         "javascript, go, rust, html)")
+    sp.add_argument("--adopt", action="store_true",
+                    help="defaults offer: adopt the repo's "
+                         "existing ecosystem declarations "
+                         "(package.json scripts, Makefile "
+                         "targets) into repo-kit.toml as "
+                         "pointers, without asking")
+    sp.add_argument("--no-defaults", action="store_true",
+                    help="skip the defaults offer (pattern-"
+                         "list interview only)")
     sp.add_argument("--email", action="append", default=[])
     sp.add_argument("--domain", action="append", default=[])
     sp.add_argument("--handle", action="append", default=[])
@@ -2220,11 +2946,13 @@ def main(argv=None):
         return cmd_uninstall(tooling, os.path.abspath(args.repo))
     if args.command == "checks":
         return cmd_checks(tooling, os.path.abspath(args.repo), args)
+    if args.command == "map":
+        return cmd_map(tooling, os.path.abspath(args.repo), args)
     repo = os.path.abspath(args.repo)
     if args.command == "init":
-        cmd_init(tooling, repo)
-    else:
-        install_hooks(tooling, repo)
+        return cmd_init(tooling, repo, remote=args.remote,
+                        coderabbit=args.coderabbit)
+    install_hooks(tooling, repo)
     return 0
 
 

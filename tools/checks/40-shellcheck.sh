@@ -35,7 +35,8 @@ if ! command -v shellcheck >/dev/null 2>&1; then
   fi
   if python3 "$HERE/../coverage_gap.py" \
       "shellcheck is not installed — the shell lint cannot run." \
-      "Next steps: install shellcheck (e.g. brew install shellcheck), or if it is installed, put its directory on PATH. To skip this check permanently for THIS repo: repo-kit checks --off shellcheck. To proceed despite the gap for one push: REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …"; then
+      "Next steps: install shellcheck (e.g. brew install shellcheck), or if it is installed, put its directory on PATH. To skip this check permanently for THIS repo: repo-kit checks --off shellcheck. To proceed despite the gap for one push: REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …" \
+      "shellcheck"; then
     exit 0
   fi
   exit 1

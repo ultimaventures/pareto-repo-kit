@@ -6,11 +6,13 @@ name: Dashboard
 on:
   push:
     branches: [main]
-    paths:
-      - "adr/**"
-      - "PLAN.md"
-      - "project.public.yaml"
-      - ".github/workflows/dashboard.yml"
+    # No paths: filter, deliberately (v0.5 preface, item M):
+    # the dashboard renders the repo's commit log itself —
+    # the activity feed and the step-citation state both
+    # come from commit subjects — so EVERY push to main
+    # changes its inputs. The old filter (adr/**, PLAN.md,
+    # project.public.yaml, this file) silently froze the
+    # feed whenever a push touched none of those files.
   workflow_dispatch:
 
 permissions:
@@ -24,4 +26,4 @@ concurrency:
 
 jobs:
   dashboard:
-    uses: ultimaventures/pareto-repo-kit/.github/workflows/dashboard.yml@v0.4.9
+    uses: ultimaventures/pareto-repo-kit/.github/workflows/dashboard.yml@v0.5.0

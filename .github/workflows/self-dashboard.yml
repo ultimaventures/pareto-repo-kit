@@ -5,11 +5,11 @@ name: Dashboard
 on:
   push:
     branches: [main]
-    paths:
-      - "adr/**"
-      - "PLAN.md"
-      - "project.public.yaml"
-      - ".github/workflows/self-dashboard.yml"
+    # No paths: filter, deliberately (v0.5 preface, item M):
+    # the dashboard renders the git log itself (activity
+    # feed, cited-step state), which no path list can
+    # express — the old filter silently froze the feed on
+    # any push outside it. Same fix as the caller template.
   workflow_dispatch:
 
 permissions:

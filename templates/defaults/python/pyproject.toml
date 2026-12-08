@@ -1,0 +1,14 @@
+# Tool configuration — seeded by `repo-kit setup` (the
+# defaults offer) with the Python ecosystem's own defaults.
+# Edit freely; these are your files now.
+
+[tool.ruff]
+# Ruff's defaults ARE the configuration: the default rule
+# set (Pyflakes plus the core pycodestyle errors) and the
+# default formatter settings. Nothing is selected or
+# ignored here on purpose — repo-kit picks no rules of its
+# own. Add your own selections as your project grows
+# opinions.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

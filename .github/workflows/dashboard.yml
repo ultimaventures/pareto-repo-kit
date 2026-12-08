@@ -17,7 +17,7 @@ on:
       tooling_ref:
         description: "tooling version tag to render with"
         type: string
-        default: "v0.4.9"
+        default: "v0.5.0"
 
 permissions:
   contents: read

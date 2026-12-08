@@ -9,6 +9,9 @@ on:
   push:
     branches: [main]
 
+# The default grant for every job in this file. The map
+# refresh below carries the file's one wider grant, scoped
+# to its own job.
 permissions:
   contents: read
 
@@ -18,6 +21,79 @@ jobs:
     # releases — a stale pin silently runs old gate code (this
     # template sat at v0.1.0 through three releases; found in the
     # v0.4.2 reviewer round, item 4).
-    uses: ultimaventures/pareto-repo-kit/.github/workflows/gate.yml@v0.4.9
+    uses: ultimaventures/pareto-repo-kit/.github/workflows/gate.yml@v0.5.0
     # No secrets: the gate takes none (v0.4.9 — the pattern
-    # tier is local-only and never runs in CI).
+    # tier is local-only and never runs in CI). The read-only
+    # grant above stays this job's whole grant — the map
+    # refresh's write grant is scoped to its own job and does
+    # not widen the gate's.
+    permissions:
+      contents: read
+
+  map-refresh:
+    # Keep the committed codebase map (dev-resources/codebase-map.md)
+    # fresh with no human step (ns-29 amendment, owner-ruled
+    # 2026-12-07): regenerate it from the PINNED tooling checkout
+    # — never from code this change supplies — and commit it back,
+    # bot-authored, touching that one file only (tools/map_refresh.py
+    # enforces the path restriction and refuses loudly otherwise).
+    # Its own commit leaves the map fresh, so the re-triggered run
+    # no-ops. This job is NOT a gate check: it is not required, it
+    # never feeds the verification stamp, and where the token
+    # cannot write (a fork PR, a read-only token) it skips with a
+    # note instead of failing anything.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (full history, the branch itself)
+        # This job's one purpose is pushing its refresh commit
+        # back, so its checkout keeps credentials (the ignore
+        # on the uses line); the grant above is scoped to this
+        # job alone, and the tooling checkout below — the code
+        # that runs — persists none.
+        uses: actions/checkout@v5 # zizmor: ignore[artipacked]
+        with:
+          fetch-depth: 0
+          # A pull request's default checkout is the merge
+          # commit; the refresh must land on the PR's own
+          # branch, so check the branch out by name.
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: Checkout tooling (pinned)
+        uses: actions/checkout@v5
+        with:
+          repository: ultimaventures/pareto-repo-kit
+          ref: v0.5.0
+          path: .repo-tooling
+          persist-credentials: false
+      - name: Refresh the codebase map
+        # Event values arrive via env, never ${{ }} expansion
+        # inside the run block (the gate workflow's
+        # template-injection discipline).
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REPO_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HEAD_REPO_FORK" = "true" ]; then
+            echo "::notice::map refresh skipped — this pull request comes from a fork, and the workflow token cannot write to the fork's branch. The map is refreshed by the next run that can write, or by 'repo-kit map'. This does not fail the gate."
+            exit 0
+          fi
+          if [ ! -f .repo-tooling/tools/map_refresh.py ]; then
+            echo "::notice::map refresh skipped — the pinned tooling checkout has no tools/map_refresh.py. The pinned release ships that file, so its absence means the checkout is incomplete or the pin was changed by hand; the refresh resumes once the tooling checkout matches its pin. This does not fail the gate."
+            exit 0
+          fi
+          BRANCH="$HEAD_REF"
+          if [ -z "$BRANCH" ]; then BRANCH="$REF_NAME"; fi
+          rc=0
+          python3 .repo-tooling/tools/map_refresh.py --repo . --branch "$BRANCH" --tooling-dir .repo-tooling || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            # Committed but unpushed (the token cannot write
+            # here): a notice, not a failure — the refresh is
+            # not a gate check.
+            echo "::notice::map refresh could not push its commit (see above) — the map stays stale until a run whose token can write refreshes it. This does not fail the gate."
+            rc=0
+          fi
+          exit "$rc"

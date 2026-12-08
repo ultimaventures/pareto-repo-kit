@@ -335,7 +335,7 @@ commit as the work itself**:
   (complexity review timing, owner-endorsed); new-machinery
   freeze until then. Review path: secondary reviewer only,
   iterated to clean, then the primary reviewer (owner ruling).
-- [ ] ns-17 · v0.4.8 review path (split out of ns-16 in the
+- [x] ns-17 · v0.4.8 review path (split out of ns-16 in the
   fix pass, secondary review item 13 — ns-16's build scope is
   done and ticked; the round is not finished while it is still
   being reviewed): the final consolidated secondary review of
@@ -361,6 +361,22 @@ commit as the work itself**:
   (ns-33). What remains of ns-17: the v0.4.9 PR's CI run,
   the merge + tag, and a delta packet to the PRIMARY
   reviewer; ns-17 closes on his confirmation of v0.4.9.
+  CLOSED (2026-12-06): the primary confirmed the round
+  on the fix-tail delta (2026-12-05, reviewer-clean);
+  the owner applied, merged, and moved the v0.4.9 tag
+  onto the merge commit. CI evidence verified from the
+  owner's logs zip and filed in review/packets/
+  (v049-0_gate-gate.txt, v049-1_this-prs-gate.txt,
+  v049-2_tests.txt; run of 2026-12-06T01:30Z): tests
+  132 passed / 0 failed / 0 skipped; gate/gate resolved
+  tooling_ref v0.4.9 and printed the designed-absence
+  line; this-prs-gate printed the same line and fired
+  the CODEOWNERS-edit warning on the PR that added the
+  file. No error markers in any job. The only
+  post-review product change (75592da, the third
+  item-E site) was disclosed to the primary in the
+  confirmation answers; everything after it was
+  tests-only or docs. ns-17 is DONE.
 - [ ] ns-18 · PROPOSAL (logged 2026-11-25 at the owner's
   direction, cross-posted from the local-agent-harness chat;
   stream-of-consciousness framing, changes welcome; NO build
@@ -703,6 +719,113 @@ commit as the work itself**:
   every commit for reviewers (full-text export for small
   projects, tree-first for large ones), which also lived
   in the repo.
+  CLARIFICATION — TWO MAPS, NOT ONE (owner, 2026-12-06,
+  via the devbox chat; logged there as ns-29, a
+  research/design item with no build authorized; the
+  owner flags it sooner-rather-than-later because it
+  affects nearly every project): the proposal above is
+  map 1, the PROJECT ARCHITECTURE MAP — what the project
+  is: components, structure, how the pieces relate (with
+  ns-31's ruled comprehension layer: structure plus
+  changes since last review highlighted). Map 2 is new:
+  a DOCS / PROVENANCE MAP — where the project's
+  KNOWLEDGE lives: a linked tree or index of the
+  planning docs, research spikes, tests, and raw inputs,
+  showing what is stored where and what each derived
+  artifact was built from. Provenance is first-class:
+  raw inputs (e.g. historic ChatGPT conversation logs,
+  stored raw) visibly linked to the decisions and plans
+  derived from them — what is sourced from where, and
+  how to reach it. SCOPE: not software-only — strategy
+  and research projects need it at least as much (the
+  owner's exhibit: the trading-strategy research
+  project, where spikes, tests, and research accumulated
+  until nothing was findable except by asking Muse);
+  the motivating pain includes the state-drift problem
+  behind ns-34 (state docs lagging reality, completed
+  steps left unchecked). PURPOSES, in the owner's
+  framing: (a) a human can find and understand the
+  project's material without an agent intermediary;
+  (b) agents on the same project navigate faster and
+  cheaper — a repo/file tree measurably cuts the tokens
+  an agent spends finding and editing the right files
+  (spike pointer from the devbox side: Aider's
+  repository map is a shipped implementation of this
+  idea for code); (c) multiple agents share ONE map
+  instead of each re-deriving the layout. HOME: the
+  owner judges this lives primarily in repo-kit / the
+  project-state system (hence this filing); devbox's
+  stake is the agent-token-efficiency angle.
+  SCOPING NOTE (Muse, recorded not ruled): map 1 is
+  already v0.5 build item (6) under the ns-29 freeze;
+  map 2 extends it. This filing authorizes NO build —
+  whether the provenance map joins the v0.5 build or is
+  designed during v0.5 and built after is the owner's
+  call when the round reaches item (6), and the design
+  must say how map 2 relates to project-state's
+  existing surfaces (activity log, ADRs, the dashboard
+  index) rather than duplicating them.
+  REFINEMENT (owner, 2026-12-06, via the devbox
+  chat): the family may be THREE artifacts, not two —
+  (a) a CODEBASE map (code files only; the direct
+  Aider repository-map analogue — this is ns-28's
+  original generated artifact above), (b) the PROJECT
+  ARCHITECTURE map (components and relations; ns-31's
+  comprehension layer), (c) the KNOWLEDGE/PROVENANCE
+  map (today's map 2). Separate is fine if they need
+  to be separate; unified is great if they can be one
+  thing. Unify-vs-split is a SPIKE question, not
+  decided, and joins the item-(6) design work.
+  DESIGN SPIKE RESULT (2026-12-07; research only,
+  no build authorized): HYBRID — shared discovery
+  machinery, THREE SEPARATE artifacts, ONE front
+  door (Compass / project-state dashboard),
+  reciprocal links, and three SEPARATE freshness
+  labels, never blended. (a) Codebase map: as
+  built, unchanged in scope. (b) Architecture map:
+  a separate generated view over mechanical code
+  evidence + ONE human-authored architecture
+  source + a review baseline; two clocks shown
+  separately (structural base commit; narrative
+  last-reviewed). Execution order is human-authored
+  content the generator indexes and overlays with
+  entry-point/call evidence — never inferred from
+  imports. (c) Provenance map: a separate
+  PROJECT-STATE generated view (alongside STATE.md
+  / dashboard), an index over the authoritative
+  planning_docs registry + explicit provenance
+  edges recorded at write time + a generated corpus
+  inventory; it must NOT restate status, copy ADRs,
+  or infer derivation from folder archaeology
+  (project-state's "never derive the reads" rules).
+  Unknown provenance shows as unknown. Evidence:
+  Aider's map is NOT a tree — tree-sitter
+  definitions+references, graph-ranked, token-budget
+  fitted, session-personalized; repo-kit's map is a
+  different shape (committed deterministic
+  inventory) and the spike recommends NO retrofit
+  of personalization. Spec Kit covers feature
+  intent/design/execution only — not runbooks,
+  research, raw inputs, ADRs, or layered
+  instructions. Layered instructions are a designed
+  pattern (Codex, Claude Code, Copilot all resolve
+  root→directory hierarchies) and NO tool provides a
+  durable cross-tool index of them — a real dev-repo
+  role for the provenance map. Owner hypotheses:
+  H1 (provenance mainly for non-dev) PARTLY —
+  the B&B package (126 files, derivation chains,
+  8 registered docs) is the strongest first case,
+  but not a scoping rule; H2 (layered knowledge
+  creates a separate need) STRONGLY supported;
+  H3 (working definitions) PARTLY — codebase map
+  is more than a tree; execution order is not
+  mechanically generatable. CONDITION on the
+  hybrid: without one front door + one regeneration
+  path, three artifacts worsen the findability they
+  exist to fix — the fallback is one generated
+  atlas with separately-sourced, separately-labeled
+  sections. Post-v0.5 design direction; builds
+  wait for the owner's word.
 - [ ] ns-29 · v0.5 ROUND — FROZEN SCOPE (owner-approved
   2026-11-30, after reviewing the skipped-steps list in
   full). The round's build list is fixed; new ideas are
@@ -743,6 +866,722 @@ commit as the work itself**:
   invariants automation (manual harvest remains possible
   anytime; no format/mining/checking ships). dec-1 stays
   open and resurfaces at devbox's per-instance setup step.
+  OPENING ADDITION (owner-ruled 2026-12-06, on Muse's
+  recommendation): the round opens with a named PREFACE,
+  folded in rather than shipped as a separate small PR —
+  (a) the staging riders: RELEASING.md,
+  scripts/start-release.sh, scripts/finish-release.sh,
+  the ADR-007 final-newline fix, and the PLAN records
+  accumulated since the v0.4.9 patch (ns-35 decided,
+  ns-36/ns-37/ns-38 logged); (b) four canonical-20
+  residue items, each dispositioned against the owner's
+  fix bar (fix what can otherwise become a security
+  flaw, a bug for a real usage, or a significant
+  performance problem): K — uninstall's _git_dir() uses
+  --git-dir where install uses --git-common-dir, so
+  uninstall misbehaves in linked worktrees (a real-usage
+  bug; worktrees are a standard agent workflow) — FIX;
+  M — the dashboard caller template's paths: filter
+  omits state files it should rebuild on, so a
+  consumer's dashboard silently goes stale (a shipped-
+  template correctness bug) — FIX; O — cmd_init prints
+  unconditional success even when hook installation was
+  skipped or refused, telling the user they are
+  protected when they are not (an honest-claims bug
+  with a security edge) — FIX; D — the suite does not
+  scrub ambient REPOKIT_* env at startup, the same
+  ambient-env class that failed the v0.4.9 PR's first
+  CI run via GITHUB_ACTIONS (a safety-net reliability
+  bug, already observed biting) — FIX. The rest of the
+  residue (B, C, G, I, J, L, N, Q=dec-1) stays
+  post-v0.5 backlog: none of them meets the bar as a
+  live flaw — they are evidence gaps, untested-surface
+  notes, or open decisions, and stay visible in the
+  canonical-20 record rather than being built on
+  speculation.
+  RE-SCOPE (owner, 2026-12-07): the DEFAULTS OFFER
+  is pulled INTO this round from ns-36 (where it
+  was first filed as a pack requirement the same
+  day). At setup time, a user with no preferences
+  is offered the standard formatting + linting +
+  testing setup for their language(s) — "no
+  preference? we install this; press N to skip" —
+  as a new build item sequenced AFTER item (1)
+  (the tier defines the declaration format the
+  offer writes; the tier then runs what the offer
+  declared). Design points ruled or recorded with
+  the re-scope: (i) WHICH LANGUAGES — detect first
+  from the repo's own markers (pyproject.toml,
+  package.json, go.mod, Cargo.toml); ask only when
+  the repo is empty/new, as a multi-select (real
+  projects mix languages); a flag equivalent for
+  every prompt, per the guided-setup standard; the
+  choice is recorded in the repo's config and can
+  be changed by re-running setup. (ii) WHAT'S
+  OFFERED per language — the ecosystem's own
+  standard: the mainstream formatter with vendor
+  defaults (Black, Prettier, gofmt, rustfmt) and
+  the linter with its recommended ruleset only
+  (Ruff defaults, ESLint recommended, go vet,
+  Clippy) — repo-kit adopts the language
+  community's defaults and picks no rules of its
+  own; tools pinned by version like every kit
+  tool (ADR-002). v0.5 language set: Python,
+  JavaScript/TypeScript, Go, Rust — the four with
+  unambiguous standard tooling; more later.
+  (iii) TESTS — no project tests can be written
+  for the user, but four universal CATEGORIES ship
+  as working example tests plus a testing-doc
+  checklist: a smoke/startup test (it runs at
+  all), a golden-path fixture test (one end-to-end
+  run, known input → known output), an
+  empty/edge-input test (graceful failure, no
+  crash), and a regression slot (a named place +
+  the convention: every fixed bug leaves a test).
+  Deliberately NOT shipped: coverage targets,
+  unit tests of user logic, fuzz/property setups.
+  (iv) The tier's nothing-declared report (loud,
+  plain) remains the seam: the report names the
+  gap, the offer fills it. (v) RE-ASK RULE (owner,
+  2026-12-07): the defaults offer is the exception
+  to setup's usual ask-only-about-unset-steps —
+  the language/defaults question is presented on
+  EVERY run of the setup flow, current state shown
+  (installed sets marked), because re-running
+  setup is how a user changes it. Accepting is one
+  keystroke; the install action is ADDITIVE ONLY —
+  an already-installed set is never reinstalled or
+  overwritten, a newly selected language's set is
+  added alongside. (vi) HTML/CSS (owner,
+  2026-12-07): added to the offer — nearly every
+  project accumulates HTML files (dashboards,
+  reports, templates) whether or not it is a web
+  project. HTML is an add-on to any language set,
+  not a peer language: offered in the same
+  multi-select and auto-suggested when .html files
+  are detected. FORMATTING ships in v0.5 via
+  Prettier (already the JS set's tool; mainstream
+  for HTML/CSS standalone). The HTML LINTER pick
+  has no candidate as unambiguous as the other
+  languages' — HTMLHint (most-used, lightly
+  maintained) vs html-validate (actively
+  maintained, more rigorous) — so it gets the
+  standing tool-evaluation spike (history,
+  reputation, CVEs) at build time, and the offer's
+  HTML lint leg lands with whichever passes.
+  DECLARATION FORMAT SETTLED (owner, 2026-12-07):
+  the gate reads ONLY the repo-kit config file —
+  `repo-kit.toml` at the repo root, four keys
+  (format-check, lint, build, test) — at run time.
+  Ecosystem places (package.json scripts, Makefile
+  targets) are read ONCE at setup as the adoption
+  source: setup writes POINTERS into the config
+  (`test = "npm test"`), so the ecosystem file
+  stays the real definition and the config is the
+  single place the gate believes. Agent mode: the
+  tier does not run repo-declared commands (already
+  built that way). DRIFT (owner, 2026-12-07, his
+  strengthening of the config-only ruling): the
+  hobbyist will NOT remember to re-run setup, so
+  the tier's report carries a drift NOTICE —
+  detection only, never adoption, never a block —
+  when ecosystem declarations exist that the
+  config lacks. Adoption stays a deliberate act,
+  made as small as possible: the notice offers a
+  one-keypress adoption (an interactive prompt
+  where a terminal is present — personal mode
+  only; otherwise the notice prints the one short
+  command), NOT a trip through the full setup
+  interview; and after adopting, the user is
+  offered an immediate RE-RUN of the newly adopted
+  checks, so the push that just happened gets its
+  complete scan without a dummy commit or waiting
+  for the next push. (The re-run informs; it does
+  not un-push — in personal mode a failure found
+  this way is fixed forward, with CI as backstop
+  where configured.) The notice + discovery ship
+  with the tier's completion; the adoption prompt
+  and re-run offer are part of the defaults-offer
+  build, since adoption logic is offer logic.
+  ITEM (1) COMPLETE (2026-12-07): the tier reads
+  repo-kit.toml (dbef266) with the drift notice
+  (c0d3807); suite 201/20/2 verified, the 20 being
+  the known sandbox baseline.
+  ADOPTION FLOW CORRECTED (owner, 2026-12-07 —
+  supersedes the post-push framing above): the
+  local gate is a PRE-push hook — when it runs,
+  the push has NOT happened yet — so the adoption
+  offer belongs INSIDE the hook run, before the
+  push proceeds. Settled flow (personal mode, when
+  a terminal is present): checks run; if the push
+  is otherwise going to be allowed and drift was
+  noticed, the hook asks "add it now? [y/N]" (via
+  /dev/tty — the hook's stdin belongs to git); on
+  yes it writes the adoption into repo-kit.toml
+  and RE-RUNS the tier, and the push then proceeds
+  (or stops, if the newly run checks fail — that
+  is the point of scanning before the push). On
+  no, the push continues exactly as it would have,
+  with the notice in the report. Guards: no
+  terminal (GUI/IDE pushes) → notice only, never a
+  hang; push already blocked by another check →
+  no prompt, the notice prints and the blocker is
+  dealt with first; agent mode → no prompt ever
+  (the tier does not run there anyway). The
+  adoption writes the working-tree repo-kit.toml —
+  it is not part of the push in progress; the
+  report reminds the user to commit it. (Muse's
+  earlier "the re-run does not un-push" caveat was
+  wrong about when the hook runs; the owner caught
+  it. The re-run offer as a post-push consolation
+  is deleted from the design — pre-push adoption +
+  rescan replaces it.)
+  AGENT-MODE NOTICE (owner, 2026-12-07): the
+  owner's development is mostly agentic, so a
+  personal-mode-only notice would never reach
+  him. In agent mode the tier therefore runs
+  DETECTION ONLY: no declared commands execute,
+  no prompt, no adoption offered to the agent —
+  but drift IS detected and the notice IS emitted
+  into the gate's output, worded for the owner
+  (the remedy is the owner running setup) and
+  marked as a surface-to-the-user item (ns-31
+  digest/ledger class). Detection is read-only
+  observation — it believes and executes nothing
+  the agent wrote, so it does not breach ADR-001.
+  The notice rides the gate's own output (which
+  the harness captures), never the agent's
+  discretion about what to include in its report.
+  DEFAULTS OFFER BUILT (2026-12-07; commits
+  aed11a2..3567f72): the offer lives in repo-kit
+  setup (re-ask every run; scripted runs never
+  chain), engine tools/defaults_offer.py, sets
+  recorded as a marker comment in repo-kit.toml;
+  per-language payloads under templates/defaults/,
+  each verified green against the real pinned
+  tools before freezing (pins of record: ruff
+  0.17.6, pytest 9.2.0, prettier 3.10.2, eslint
+  10.16.0, vitest 5.1.2). HTML linter spike:
+  html-validate SHIPS over HTMLHint (maintenance
+  + conformance rigor beat raw adoption for a
+  gate tool; no CVEs found for either; evidence
+  recorded in the engine). Adoption writes
+  pointers via the tier's own detection; the
+  pre-push prompt flow (tools/repo_adopt.py)
+  implements the corrected pre-push design, with
+  declines recorded as git config
+  repokit.declined-adoptions (setup ignores
+  declines per the re-ask rule; only the hook
+  prompt respects them). Agent-mode detection
+  runs as amended (surface-to-user lines, prefix
+  `repo-checks: surface to user:`). Suite:
+  section_defaults, 47 cases; verified locally
+  with all new sections green — total counts
+  wobble (238–249 pass / 17–23 fail) purely with
+  which helper binaries are on PATH, every
+  failure in the known sandbox hook-path family;
+  CI remains the authoritative full run.
+  Sandbox note: the git shim strips repokit.*
+  config keys on read, so the decline round-trip
+  is CI-genuine only (probed self-skip here).
+  ITEM (4) BLOCKED — execution-risk flag (owner
+  decision pending; recorded 2026-12-07): the
+  Lizard downloads (1.17.10 sdist, then a FRESH
+  1.26.1 wheel, both plain pip downloads from
+  PyPI) were flagged by the environment's
+  execution-risk check; the flagged artifacts may
+  not be processed without the owner's explicit
+  approval. The owner ruled the pip route over
+  vendoring, gated on a spike — whose remote half
+  is COMPLETE and clean: no CVEs in lizard itself
+  (the NVD "lizard" hits are a different product,
+  a C compression library); pygments' five
+  advisories all fixed in the current release pip
+  would install; pathspec zero advisories; license
+  MIT in substance (vendoring would have been
+  legal). No install-scoping exists (both deps
+  are hard requirements; pygments is load-bearing
+  at import). The builder's hypothesis that the
+  flag fires on the pip mechanism generally was
+  TESTED at the owner's direction and REFUTED:
+  control downloads of six and certifi (same
+  mechanism, same host, files.pythonhosted.org)
+  completed with no flag. The flag is specific to
+  the lizard artifacts; the cause is unknown.
+  Owner's stated path: a different acquisition
+  channel (GitHub source archive is the ranked
+  alternative — exact version, author's repo,
+  different mechanism) or more research; the
+  design (complexity tier per ns-21) is complete
+  and ready to build the moment acquisition is
+  resolved. Items (5)–(8) do not depend on (4).
+  CHANNEL TEST (owner-approved, 2026-12-07): the
+  1.26.1 source archive from the author's GitHub
+  (codeload.github.com) downloaded with NO flag —
+  on the evidence, the flag follows the PyPI
+  artifacts' packaging, not Lizard's content.
+  The archive sits downloaded and unprocessed;
+  processing it (extract, hash for the pin,
+  install, run) awaits the owner's explicit
+  approval, the channel having been established.
+  OWNER RULING (2026-12-07, later): processing
+  the GitHub archive is APPROVED for this build —
+  but as an internal-testing measure ONLY. What
+  SHIPS pins and installs lizard the normal way,
+  via pip from PyPI like the kit's other pip
+  dependencies; the owner does not want a
+  permanent acquisition exception in the
+  published product, and the PyPI artifacts are
+  NOT permanently off-limits — the caution was
+  specific to this build period. (The builder
+  was steered mid-build: local test install from
+  the GitHub archive; shipped manifest = pip pin
+  of 1.26.1.) Research on the flag: no public
+  discussion of lizard's PyPI artifacts being
+  flagged was found; ReversingLabs' public scan
+  of the lizard wheel rates it SAFE (no
+  vulnerabilities, no malware). Working
+  hypothesis, unverified: a name-keyed check
+  conflating this package with the unrelated C
+  compression library also named "lizard" (which
+  carries real CVEs) — consistent with the GitHub
+  archive (author-namespaced) escaping the flag.
+  ITEM (4) BUILT (2026-12-07; four commits on
+  638ab5a): tools/complexity_check.py +
+  tools/checks/80-complexity.sh, tier `complexity`.
+  Shipped pin is pip per the ruling (dependencies
+  .txt: lizard | pip | 1.26.1; check_pins extended
+  to the inline pip copies); the local test
+  install came from the approved GitHub archive
+  (sha256 83a629d0…a6, recorded here only, not
+  shipped). Spike questions settled empirically:
+  pygments IS load-bearing at import for any use
+  (no subset install exists); installed footprint
+  ≈11.7 MB, ~81% pygments. Design as resolved:
+  touched functions (range ∩ added lines, -U0) at
+  the tip measured by lizard --csv on tip blobs;
+  coverage union-merged from the working-tree
+  report (LCOV / JaCoCo / Istanbul / Go cover);
+  attention = CCN > 15 AND < 50% covered, worst
+  first; unknown ≠ zero (gap-counted, never
+  listed); diff-cover leg per file + aggregate;
+  no composite score; report-first, tool errors
+  fail closed, no-coverage = the loud gap line at
+  exit 0. The agent-enforced inventory gains the
+  first working-tree-input row: the report names
+  every coverage file it consumed, on its face.
+  Suite section_complexity 60/0/1 (probed skip);
+  full suite 384/23/7 vs pre-task 324/23/6 —
+  identical failure sets, zero regressions.
+  ITEM (5) BUILT (2026-12-07; commits a2364c4…
+  751de7b): tools/gate_report.py assembles the
+  ns-24 report + ns-25 stamp for both feeders
+  (dispatcher stdin records; ci_checks in-process).
+  The stamp is assembled ONLY from the gate's own
+  observations (dispatcher shell state; tiers'
+  attention items ride dispatcher-created files in
+  .git and can add report lines but never move a
+  stamp field — suite-proven against a forged
+  claim). All eight checks accounted per range —
+  ran, or skipped WITH reason; all-skipped yields
+  verification: "none" + a NO VERIFICATION RAN
+  line. Header slots (intent / acceptance /
+  decisions) come from the PR description in CI
+  and print NOT PROVIDED locally — never
+  fabricated. Decisions excerpt is mechanical
+  (ADR titles + PLAN touch). Blast radius: Python
+  + JS/TS importers counted over tip blobs,
+  bounded, method on the face, Go/Rust honestly
+  not counted. Size signal with thresholds printed
+  beside it (small ≤5 files & ≤200 lines; medium
+  ≤20 & ≤1000). CI leg appends the report to the
+  check summary. section_report 42/42; full suite
+  432/21/6 vs baseline 390/21/6, failure names
+  byte-identical — zero regressions.
+  COVERAGE WIRING — spike + OWNER RULING
+  (2026-12-07): the owner asked whether the kit
+  ships a coverage GENERATOR; it does not (ns-21
+  consumes the project's own report by design),
+  which leaves defaults-created repos with no
+  report and every function "unknown". Spike
+  (standing evaluation rule; primary sources):
+  Python — pytest-cov on coverage.py, test command
+  `python3 -m pytest --cov= --cov-report=
+  lcov:lcov.info` (one historical Snyk item, ID
+  unidentified, not affecting current versions);
+  JS/TS — @vitest/coverage-v8 pinned in lockstep
+  with Vitest (5.1.2), emitting coverage-final.json
+  + lcov.info (an existing user test script needs
+  a new additive rule to gain coverage); Go — no
+  adoption, toolchain built-in: `go test
+  -covermode=count -coverprofile=coverage.out
+  ./...`; Rust — cargo-llvm-cov as a pinned,
+  attested prebuilt binary, `cargo llvm-cov
+  --lcov --output-path lcov.info` (needs the
+  llvm-tools-preview component; tarpaulin rejected
+  — no-data-on-failing-tests under its LLVM
+  backend). Ordering verified: 50-repo-checks runs
+  the declared tests before 80-complexity reads
+  the tree, same push, even when tests fail.
+  RULING: amend the defaults sets IN THIS ROUND —
+  v0.5 ships with coverage wiring; the amendment
+  builds after item (6), serialised on the tree.
+  ITEM (6) BUILT (2026-12-07; eight commits on
+  e59a340): tools/codebase_map.py + `repo-kit
+  map` — the ns-28 codebase map (map (a) only) at
+  dev-resources/codebase-map.md: committed-tree
+  file tree, per-folder top-level symbols (Python
+  + JS/TS), folder→folder dependency sketch
+  reusing item (5)'s import resolution, 64 KiB
+  budget with the skeleton always complete and
+  symbol detail shed least-shared-first (cuts
+  named on the face). Described-commit rule: the
+  header stamps the newest commit whose diff
+  touched anything other than the map itself, so
+  generate → commit → regenerate is a no-op and
+  any later code commit makes staleness visible;
+  the review report carries the staleness note
+  (advisory only — no ninth check; the stamp
+  still accounts exactly eight, suite-pinned).
+  Missing map = silence. section_map 30/30; full
+  suite 462/21/6 vs baseline 432/21/6, failure
+  lists byte-identical — zero regressions.
+  MAP CI REFRESH — OWNER-RULED AMENDMENT
+  (2026-12-07; builds after the coverage
+  amendment): the owner objected that `repo-kit
+  map` as a manual step contradicts the 80/20
+  promise — anything the user must remember to
+  run will lag. Ruled: the provisioned CI
+  regenerates the map on pull requests and on
+  pushes to main and commits it back, path-
+  restricted to dev-resources/codebase-map.md
+  (the job fails if regeneration would touch
+  anything else), authored by the CI bot,
+  converging in one pass (its own commit leaves
+  the map fresh, so the re-run no-ops). The
+  manual command stays as an override nobody has
+  to remember; the pre-push staleness note stays
+  as the local signal. (A pre-push hook cannot
+  add to the push it guards — the commits are
+  sealed — and a pre-commit hook was weighed and
+  set aside: no such hook exists in the kit, and
+  it would fire on every WIP commit.) The
+  reviewed-head caveat is accepted knowingly: a
+  PR head can gain a bot commit touching only the
+  map file, the autofix-bot pattern; the stamp
+  chain is unaffected (the map is content the
+  gate checks, not machinery it trusts, and the
+  final head gets its own stamp). Edge case the
+  owner raised and dispositioned as a non-issue
+  in the same ruling: local unpushed commits +
+  a mid-feature agent handoff — CI cannot reach
+  unpushed work, but the map names its described
+  commit on its face, so the handoff delta is
+  exactly `git log <stamp>..HEAD`; staleness is
+  bounded and visible by design, never silent.
+  COVERAGE WIRING BUILT (2026-12-07; commits
+  09c4f45, 82fcaf4, 2e335aa): Python gains the
+  pytest-cov==7.1.0 pin and the coverage test
+  piece; JS/TS gains @vitest/coverage-v8@5.1.2
+  (lockstep) and the coverage test script; Go's
+  piece gains -covermode=count -coverprofile;
+  Rust gains cargo-llvm-cov 0.9.4 as a pinned
+  binary (hashes computed from the official
+  release archives; amd64 binary run-verified)
+  and the llvm-cov test piece, with the
+  llvm-tools-preview requirement stated in the
+  closing. CORRECTION to the spike spec, caught
+  by live verification: the Python piece ships
+  BARE `--cov`, not `--cov=` — on pytest-cov
+  7.1.0 the empty-value form is read as a module
+  name, collects nothing, and writes NO report;
+  bare --cov is safe in this piece (never last,
+  never followed by a positional). Precedent
+  calls: a user-authored test script/config is
+  never rewritten (the closing names the exact
+  command + pin to add by hand); the offer's OWN
+  previously installed commands upgrade in place
+  by exact-match provenance (marker + exact
+  legacy segment), idempotently. Verified live:
+  Python end-to-end (setup → test run → lcov.info
+  → the complexity tier flips from NO COVERAGE
+  DATA to a measured attention entry) and JS
+  (both report files land); Go/Rust by
+  construction (no toolchains in the sandbox).
+  TESTING.md gained the coverage section —
+  a report, not a target. Suite 503/21/6 vs
+  baseline 462/21/6, failures byte-identical —
+  zero regressions; all pins agree.
+  MAP CI REFRESH BUILT (2026-12-07; seven
+  commits, f4ab7d2 → 3674797): tools/
+  map_refresh.py (regenerate → whole-tree audit →
+  stage the map alone → re-verify the staged set
+  is exactly the map → bot-authored commit →
+  push; exits 0 current/refreshed/not-adopted,
+  1 loud failure, 2 cannot generate, 3 push
+  refused) + a map-refresh job in BOTH the
+  provisioned templates/workflows/gate.yml and
+  this repo's self-gate.yml (step-identical).
+  Only the refresh job carries contents: write
+  (job-scoped; the file's default stays read and
+  the gate job re-states read explicitly); the
+  generator runs from the pinned tooling checkout
+  (persist-credentials: false), never from code
+  the change supplies; check_pins now verifies
+  both jobs' tooling refs. Fork PRs skip with a
+  notice; a refused push becomes a notice, not a
+  red check; the job is in no required-check set
+  and the stamp still accounts eight. Bootstrap
+  honesty: until a release ships map_refresh.py,
+  both jobs detect its absence at the pinned ref
+  and skip with a notice. Adoption stays
+  deliberate — a map-less repo gets a note, never
+  a surprise map. Verified locally against a
+  scratch clone + bare remote (stale → one
+  map-only bot commit; convergence; dirty-tree
+  aborts naming the path; refused push exit 3).
+  Flagged for the zizmor verification: both jobs
+  carry a zizmor ignore[artipacked] on the
+  checkout step (credentials must persist to
+  push); unverifiable in this sandbox. Suite
+  528/21/6 vs baseline 503/21/6, byte-identical
+  failures — zero regressions.
+  ITEM (7) BUILT (2026-12-07; commits c1aacdb,
+  311a461, ff8a9c1 + map refresh b0d135d): the
+  ns-27 front end, built into tools/
+  review_packet.py over the untouched engine
+  (assemble()/resolve_base() byte-identical;
+  --base/--history/--rollback/--reset power path
+  preserved, existing packet cases untouched).
+  Surface: `repo-kit packet` (since the base
+  review packet), --list-commits (numbered by
+  headline + date + stat, no hashes), --pick
+  (tty selector), --from N|REF (its scriptable
+  equivalent), --show-base/--set-base (the base
+  surfaced by headline, with when/how it was
+  set; the stack stays in .git, cap 10),
+  --index/--full (tier control), --expand
+  PATH... (full texts on demand; never advances
+  the stack), --summaries FILE (the one agent-
+  content injection point, labeled with its
+  source on the packet's face). No base ever set
+  = a plain-language refusal (exit 2, remedies
+  named, nothing written) — never a silent
+  wrong range. Two-tier packets: when the
+  classic packet cannot fit the budget, the
+  front-end path emits the INDEX packet instead
+  (deterministic elision, fit notes charged
+  against the budget, always fits; expansion
+  delivers named files whole, never cut
+  mid-file); an explicit --base never switches
+  shape unasked. Provenance is on the face:
+  deterministic sections vs agent-produced
+  summaries, labeled. --reset now writes an
+  empty stack rather than deleting the state
+  file (existence distinguishes "cleared" from
+  "never set"). section_packetux 44/44; full
+  suite 572/21/6 vs baseline 528/21/6, failures
+  identical — zero regressions.
+  ITEM (8) BUILT + ZIZMOR VERIFICATION
+  (2026-12-07; commits 854533b…7839976):
+  `repo-kit init --coderabbit` seeds
+  templates/coderabbit.yaml (comments-only
+  against CodeRabbit's official schema v2: all
+  five writing finishing touches off, auto-
+  approvals off, knowledge_base.opt_out: true)
+  and templates/CODERABBIT-SETUP.md — the
+  training-terms disclosure BEFORE any install
+  step, the capability truth (a hosted App's
+  permissions cannot be narrowed; comments-only
+  is behaviour), the public free path, the
+  private paid path, and the affiliate slot as
+  an honest placeholder (AFFILIATE-LINK-NOT-SET;
+  no URL fabricated) with its disclosure
+  wording. Visibility scope: known-private
+  repos are refused the config (checklist still
+  seeds); unknown visibility seeds under a loud
+  warning — the limit stated, not papered over.
+  Suite guards pin the disclosure wording.
+  ZIZMOR: the pinned 1.11.0 binary was
+  hash-verified and RUN (strongest form): the
+  kit has no zizmor config file and passes no
+  audit filtering; the unpinned-uses audit ran
+  and is LIVE (scratch tag-pinned and unpinned
+  actions flagged High; full-SHA pin clean) at
+  zizmor's own default policy (ref-pin for
+  actions/*, hash-pin for the rest — the honest
+  claim is "enabled at the default policy").
+  The kit's workflows pass rc 0; the two
+  artipacked ignores (map-refresh checkouts)
+  are correctly scoped — deleting one yields
+  exactly one finding at that step — and do not
+  touch unpinned-uses. ROUND STATUS: the v0.5
+  build list is COMPLETE — items (1)–(8), the
+  re-scoped defaults offer, the coverage-wiring
+  and map-CI-refresh amendments, and the zizmor
+  verification. Close-out: VERSION 0.5.0,
+  ADR-009 (declaration format + defaults
+  offer), ADR-010 (map CI write-back). Full
+  suite at close-out: 603/21/6 in the sandbox
+  (failures the known hook-path family;
+  CI-genuine on the owner's run). PACKET SENT
+  (2026-12-07): packet-20261207-165904-
+  e6415b2-to-fa6aa3e.md (886,062 chars, complete
+  — a first pass at a 200k budget truncated and
+  was regenerated uncapped), delivered to the
+  primary reviewer (clean-room review chat) in
+  20 parts under the packet-send protocol, with
+  the owner's note that feedback returns
+  directly to the builder under the ns-30
+  close-the-loop trial. Feedback handling per
+  the standing disposition process + the
+  v0.5-primary exception. REVIEW RETURNED
+  (2026-12-07): verdict NEEDS FIXES — the build
+  called the strongest round yet, but one
+  blocker + three majors + four minors.
+  Disposition at review/feedback/2026-12-07-
+  v050-disposition-primary.md; every finding
+  verified against the tree before fixing.
+  Blocker: check_pins failed at head — the
+  parent's close-out bumped VERSION without
+  the paired pin bump (RELEASING.md step 1).
+  FIX PASS BUILT (2026-12-07; commits 1d12ff0,
+  9a8ad3a, ca9e737, 6e31d82, e6149e4, f42e311,
+  ef22c4a, 6090114): all seven pin copies at
+  v0.5.0, check_pins exits 0; g.txt deleted;
+  this-prs-gate gained the osv-scanner install
+  (and lost its verified-unused cargo-llvm-cov
+  install); the defaults-offer abort wording
+  made true (declines persist immediately, the
+  abort now says so); final newlines added +
+  a suite guard over adr/*.json and tool
+  configs (the ADR template needed the same
+  one-byte fix); the map header gained the
+  extension-less-scripts caveat; start-
+  release.sh's confirmation read guarded
+  against EOF; the map regenerated last,
+  describing the fix head. Suite 608/21/7 vs
+  baseline 601/23/6 — the two extra baseline
+  failures were the pins cases failing on the
+  bug itself; zero regressions. Next: the fix
+  packet (fa6aa3e..fix-head) to the reviewer;
+  CI logs (reviewer Q3) file when the owner's
+  applied PR run produces them, per ns-17.
+  CONFIRMATION RETURNED (2026-12-07): SAFE TO
+  MERGE — all eight findings verified fixed in
+  code. Two residuals, neither blocking: (1)
+  templates/adr/ADR-000-template.json lacked
+  the newline and sat outside the guard —
+  CHECKED AND FIXED same day (aa8b234; the
+  guard now covers templates/adr/*.json;
+  suite 608/21/7, pins section green). (2)
+  The map-stamp rule counts docs-only commits
+  as stamp-moving though the map's content is
+  unchanged: ACCEPTED for v0.5 (CI refresh
+  converges it post-merge; the staleness note
+  is advisory); whether docs-only commits
+  should be exempt is an open micro-question,
+  not silently changed. The round is
+  reviewer-clean; what remains is the owner's
+  apply -> PR -> tag flow and filing the CI
+  logs. The owner also made the direct-return
+  arrangement standing for this reviewer
+  (2026-12-07) — feedback comes to the builder
+  chat as a matter of course now, decisions
+  still surface to him.
+  ITEM (2) BUILT (2026-12-07; commits
+  fb5b6ff..a442626): the OSV-Scanner tier.
+  osv-scanner 2.7.1 pinned in tools/dependencies.txt
+  (both arch checksums verified against the
+  release's published SHA256SUMS). The tier scans
+  the lockfiles in the range tip's tree (not just
+  touched ones) with --no-resolve (deterministic:
+  grades the pinned state, not deps.dev's current
+  resolution). LEDGER (precedent call, flagged by
+  the builder): the record did not settle blocking
+  vs advisory — findings FAIL the check, following
+  the gitleaks hard-tier precedent for security
+  findings; scanner errors fail closed. Agent
+  mode: supervisor config only (repo-side
+  osv-scanner.toml never extracted; suppressions
+  live supervisor-side, mirroring gitleaks);
+  personal mode honours the author's own ignores;
+  missing binary is a coverage gap in personal
+  mode and fails closed in agent mode when
+  lockfiles exist. Local tier only (item (1)'s
+  precedent) — whether OSV also runs as a CI
+  backstop is an open follow-up for the
+  reviewer/owner. Suite: section_osv green;
+  full suite 284/23/5 verified, failures
+  identical case-for-case to a pre-build worktree
+  run in the same environment (zero regressions).
+  ITEM (3) BUILT (2026-12-07; commits
+  3fe16cc..08a1c97): the jscpd duplication tier,
+  report-first as frozen. jscpd 5.4.3 pinned
+  (checksums from the release's own checksums.txt,
+  verified). Scope: the range tip's code files
+  (source-code formats only — the tool also
+  tokenizes Markdown/JSON/YAML etc.; those are
+  excluded in v0.5, documented in the engine).
+  Findings never stop the push in v0.5 and the
+  report says so in words; scanner ERRORS fail
+  the tier (OSV precedent — report-first governs
+  findings, not the scanner's health). Agent
+  mode: supervisor config only (tools/jscpd.json,
+  ships empty); personal mode applies the
+  author's committed .jscpd.json. Suite:
+  section_duplication green; full suite 324/23/6
+  verified, failure set identical case-for-case
+  to the pre-build worktree (zero regressions).
+  ROUND EXECUTION DIRECTIVE (owner, 2026-12-07):
+  Muse runs the rest of this round autonomously
+  — build items in order, verifying each — and
+  asks the owner only for DECISIONS. When the
+  round is fully built, Muse generates the
+  review packet and sends it to the primary
+  reviewer (the clean-room review chat) under the
+  standing packet protocol, with one added note:
+  the reviewer is asked to send its feedback back
+  to the builder (this chat), not via the owner.
+  This is the ns-30 close-the-loop workflow run
+  live for the first time: reviewer clarification
+  and evidence requests (files, logs, results)
+  are answered by the builder directly when they
+  need no owner decision; feedback is
+  dispositioned under the standing process, items
+  needing no decision are acted on and iterated,
+  and decisions — only decisions — surface to the
+  owner. If the reviewer declines to return
+  feedback directly, the owner will redirect it;
+  the builder does not chase it.
+  PREFACE BUILT (2026-12-06): all four fixes landed in
+  staging with suite cases, each discrimination-tested
+  (case fails pre-fix, passes post-fix) — K in 47e5942,
+  M in 06434a1, O in 4ad40d4, D in 1708ab5. Two
+  follow-ups landed the same day: the item-M fix was
+  applied to this repo's own self-dashboard caller too
+  (it carried the identical filter), and the item-13
+  suite case was flipped to assert ns-17 CLOSED (its
+  closure had made the old unticked assertion stale).
+  Verified by a full local run: 116 passed / 20 failed
+  (exactly the known sandbox hook-path baseline) /
+  2 skipped, and a polluted-env run (REPOKIT_* set)
+  identical to the clean run — item D proven. Findings
+  recorded during the build: M's root cause was deeper
+  than the diagnosis — render_dashboard.py also reads
+  the entire git log (activity feed + cited-step
+  state), which no paths list can express, so the fix
+  REMOVES the filter rather than expanding it. Two
+  flags for the owner, neither silently buried: (K) an
+  override granted FROM a linked worktree lives in
+  that worktree's private dir (its writer and reader
+  deliberately use --git-dir), so a worktree-run
+  uninstall now leaves it — the canonical main-worktree
+  case is consistent; revisit only if worktree-granted
+  overrides become a real flow. (O) init still exits 0
+  on the refused/skipped paths — the item specified
+  the report, not the exit contract; making refusal
+  exit non-zero is the owner's call, unmade.
 - [ ] ns-30 · PROPOSAL (logged 2026-12-01 at the owner's
   direction, cross-posted from the devbox chat — filed
   there as devbox step ns-24 plus six detailed design
@@ -1043,6 +1882,38 @@ commit as the work itself**:
   unlimited hosted minutes on public repos. (Branch
   rulesets are not enforced on private repos under
   personal Free — the design does not depend on them.)
+  EXTENSION RAISED (owner, 2026-12-06, via the devbox
+  chat; logged there as an ns-24 extension in the
+  docker-container-setup project; INFO ONLY — no
+  design, no build, no re-sequencing): CLOSE THE
+  LOOP. ns-24/ns-30 as designed automate the review
+  half (feedback generated and posted as comments by
+  a bot identity); the extension adds the builder
+  half — when review feedback is posted, the builder
+  responds and fixes automatically, reviewer and
+  builder iterate without the owner as courier, and
+  escalation to the owner happens ONLY when a
+  decision is needed (strategy, scope, design
+  trade-offs), never for fix-session traffic.
+  Guardrails the owner expects to govern it when it
+  is ever designed for real, already on record in
+  the devbox project: the 2026-11-27 agent-repair
+  analysis (the loop is coherent only over ARTIFACT
+  checks — mechanically verifiable; the agent may
+  change code but never the checks; the full
+  exchange survives as a digest; a repaired secrets
+  hit is NOT a closed incident; never extend the
+  loop to AUTHORITY checks — feeding refusal reasons
+  back creates a negotiation channel); the 2026-12-01
+  human-review design (ns-31) as the oversight layer
+  (loop actions are ledger entries, decisions queue
+  in the gate, the owner reads digests); a round cap
+  before escalation; reviewer/builder disagreement
+  escalates rather than being averaged away;
+  consolidator proposes, owner disposes. Placement
+  as the owner sees it: the feature is repo-kit's
+  (this ns-30 side), devbox is the host; opt-in per
+  repo, off by default.
 - [ ] ns-31 · OWNER RULINGS (2026-12-02, via the one-off
   dev review chat; from the 2026-11-29 six-source
   evaluation): three items promoted from proposals to
@@ -1176,7 +2047,7 @@ commit as the work itself**:
   the kit says what the tier catches and what it
   cannot. Sequencing: post-v0.5 by default (ns-29
   freeze); NOT part of the D1 fix round.
-- [ ] ns-33 · v0.4.9 FIX ROUND (owner-authorized
+- [x] ns-33 · v0.4.9 FIX ROUND (owner-authorized
   2026-12-02, dev mode): the primary reviewer's verdict
   on v0.4.8 (needs fixes, small ones; filed
   review/feedback/2026-12-02-v048-primary-review.md,
@@ -1304,6 +2175,19 @@ commit as the work itself**:
   fallback), FIXED in 75592da with a suite case
   (108 pass). The round is reviewer-clean; what
   remains is the owner's apply + CI (ns-17).
+  CLOSED (2026-12-06): applied, merged, tagged, and
+  CI-verified — see the ns-17 closure note for the
+  evidence. Two follow-ups rode the PR after the
+  first CI run (the ambient-env suite fix and, on the
+  owner's reversal, ADR-007 + the ns-34 ruling note);
+  the re-run was fully green (tests 132/0/0). ns-33
+  is DONE. The round's leftovers live where they were
+  always headed: the canonical-20 residue is the
+  post-v0.5 backlog (ns-29 sequencing; K/M/O/D
+  dispositioned 2026-12-06 — see ns-29), and the
+  staging riders (RELEASING.md, the two release
+  scripts, the ADR-007 newline fix) fold into the
+  v0.5 round per the owner's 2026-12-06 ruling.
 
 - [ ] ns-34 · STATE FRESHNESS ON EVERY PR (owner
   REQUIREMENT, 2026-12-03, cross-posted from the devbox
@@ -1360,6 +2244,787 @@ commit as the work itself**:
   ADR parser reads all six. From here on, a decided dec-
   item becomes an ADR in the commit that decides it, per
   the ADR-FORMAT rule that was always on the books.
+
+- [ ] ns-35 · Release-flow ergonomics: the self-release
+  tag dance (PROPOSAL, owner-raised 2026-12-05 during
+  the v0.4.9 merge; not scoped, no build). Problem: a
+  release PR bumps the pins to a tag that does not exist
+  yet, so its own gate/gate leg cannot check out the
+  tooling until the branch head is tagged; after the
+  squash merge the tag must be force-moved onto the
+  merge commit. The tag itself is NOT hygiene theatre:
+  it is the immutable version pin for the gate
+  machinery (reusable-workflow ref + tooling checkout +
+  check_pins consistency), the same discipline as the
+  sha-pinned tools. Consumers never hit the dance —
+  they pin tags that already exist, and a consumer repo
+  needs no tags of its own; the wart is specific to
+  repo-kit's self-release. Options sketched: (a) split
+  the release — merge the code with pins still on the
+  previous tag, tag the merge commit, then a small
+  pin-bump PR (cost: two PRs per release, and check_pins
+  needs an in-flight-release notion or the version bump
+  moves to the second PR too); (b) script the current
+  flow as one named release command (tag head → merge →
+  move tag), keeping the single-PR release; (c) leave
+  as a documented manual runbook. Leading shape: (b),
+  possibly with (a)'s honesty that the released gate
+  judges the release.
+  DECIDED (owner, 2026-12-05): document the flow, and
+  script only the post-merge finish — the full flow
+  cannot be one command (PR → CI → bypass merge are
+  human/GitHub steps by design). Built in staging the
+  same day, riding the next round: RELEASING.md (the
+  six-step flow, incl. the expected first gate/gate
+  failure) and scripts/finish-release.sh — it derives
+  the tag from VERSION (nobody types it; VERSION is
+  the source check_pins already keeps authoritative),
+  refuses on a dirty tree or a missing tag, and
+  force-moves the tag ONLY after verifying the merge
+  commit's tree is identical to the tagged tree.
+  Verified in a scratch clone against a local bare
+  remote: happy path moves the tag local+remote;
+  diverged-tree path refuses with the tag unmoved.
+  ShellCheck clean at -S warning.
+  EXTENDED (owner, 2026-12-06): the beginning is
+  scripted too — scripts/start-release.sh derives the
+  tag from VERSION, shows it, and asks for a y/N
+  confirmation (derive-don't-type: a typed tag could
+  disagree with the pins; the prompt is the check, not
+  the source). It pushes the branch, tags the head,
+  pushes the tag; refuses on a dirty tree, on the
+  default branch (detected via origin/HEAD, then
+  ls-remote --symref, then 'main'), or if the tag
+  already exists locally or on origin. RELEASING.md
+  step 3 now names it. Verified in the same scratch
+  setup, all four paths: default-branch refusal,
+  happy path (tag at branch head, local + remote),
+  already-exists refusal, decline leaves no tag.
+  ShellCheck clean at -S warning. (Simulation note:
+  a bare remote whose HEAD points at a nonexistent
+  branch reports no default to ls-remote — the
+  fallback covers real repos, whose origin/HEAD is
+  set at clone time.) Also queued from the v0.4.9 PR's
+  warnings: nothing — the ADR-007 final-newline fix is
+  already committed in staging; the .gitignore newline
+  exists only in the owner's GitHub copy (staging's has
+  it) and rides whatever next touches that file.
+
+- [ ] ns-36 · PRODUCT GOAL (owner, 2026-12-06, via the
+  devbox chat — directed to be recorded here and in
+  devbox's records): repo-kit ships sensible, EDITABLE
+  DEFAULTS — specs, conventions, testing requirements,
+  formatting/linting choices, repo/project structure —
+  that get non-full-time developers "80% of the way
+  with 20% of the effort," working out of the box on
+  open-source bundled tools. Rationale: the target
+  user (hobbyist / vibe coder / not a full-time
+  developer) has NO opinions and NO templates today
+  and starts from nothing; defaults that work for
+  80–90% of projects beat a blank page, and
+  opinionated users can edit everything. The seed
+  shape is the owner's standing planning prompt:
+  "During planning stages help break down projects
+  into simple assignable often atomic subtasks that
+  have specific testing requirements; make sure the
+  project architecture and roadmap is sound; help
+  them define their stack, their architecture, their
+  conventions and their testing specs." Precedent:
+  the project-state + ADR templates — not claimed as
+  the best templates, just better than nothing,
+  consistently applied. Standing principle, not a
+  build item: it informs future rounds (template
+  candidates ride ns-37-style dispositions; the
+  spec-kit platform-agnostic research running on the
+  devbox side is a candidate input and will be
+  cross-posted here when it lands).
+  PACK REQUIREMENT (owner, 2026-12-07, arising from
+  the ns-38 trial discussion): the pack's setup-layer
+  documents (stack, testing, architecture, planning,
+  conventions) ship as USABLE FILLED CONTENT —
+  repo-kit-authored sane defaults a user can work
+  with on day one and edit later — never as blank
+  forms that require an agent (or a blank-page
+  session) to complete before the repo is usable.
+  The 80/20 promise is kept by the files as shipped,
+  not by work the user must still do. Seeding rides
+  repo-kit init's existing file-seeding; the
+  per-feature spec layer (which cannot be pre-filled
+  by anyone) is the only agent-workflow layer.
+
+- [ ] ns-37 · CANDIDATE: Beads (`bd`, Steve Yegge;
+  github.com/gastownhall/beads; MIT; Go) — an in-repo,
+  Dolt-backed task-graph store: tasks with typed
+  dependency edges (blocks / parent-child /
+  relates-to), a `bd ready` computation of unblocked
+  work, and atomic task claiming (`bd update --claim`)
+  that functions as a lease. Harness-agnostic by
+  design (setup for Codex, Claude Code, OpenCode; any
+  agent can drive the CLI); deliberately NOT an
+  orchestrator — shared state + checkout discipline
+  only. Filed 2026-12-06 via the devbox chat as a
+  candidate for this disposition process, not a
+  directive. Why repo-kit-shaped: it lives in the
+  repo, and it is the same shared-state/atomic-handoff
+  capability the ns-30 design (and its close-the-loop
+  extension) assumes; devbox-side findings add that no
+  harness provides a shared, dependency-tracked task
+  list natively in portable form. A devbox-side
+  build-vs-adopt map (2026-12-06) already records
+  "adopt Beads" as the direction there; this entry is
+  the repo-kit-side disposition and does not
+  contradict it — it sequences the integration
+  question.
+  SPIKE (2026-12-06, sources: the repo itself,
+  release notes, changelog, third-party trackers):
+  real and as described — ~29k stars, created
+  2025-10-12, extremely active (17 releases in 90
+  days; latest stable v1.3.4, 2026-11-04; v1.4.0 in
+  RC). Storage is Dolt (embedded by default, server
+  mode for concurrent writers), synced via
+  `bd dolt push/pull` over the git remote; JSONL
+  export exists. No Beads-specific CVE IDs found;
+  recorded vulnerabilities are mostly inherited Go
+  toolchain advisories, handled by prompt rebuilds
+  on patched Go. TWO findings set the spike terms:
+  (1) SECURITY HISTORY — shipped versions let a
+  COMMITTED `.beads/.env`/`config.yaml` steer the
+  tool: credential-endpoint redirection (GH#7886,
+  #7560), $VAR expansion exfiltrating environment
+  values into settings, command-override keys, and
+  out-of-repo writes via GT_ROOT. Fixed (v1.3.3 was
+  a security + data-loss release; the current design
+  is an allowlist with warnings) and the maintainer
+  is visibly responsive — but the class is exactly
+  the committed-input trust problem repo-kit's agent
+  mode is built around. (2) VELOCITY — one-way
+  schema migrations (v1.4.0's store migration makes
+  older bd refuse the database; backup-first release
+  notes), and a v1.0.5-era migration that silently
+  broke multi-machine sync (reverted on Homebrew).
+  DISPOSITION: candidate ACCEPTED for a post-v0.5
+  adoption spike; NOT adopted, nothing enters a
+  build list (the ns-29 freeze governs). The spike
+  answers, in order: (a) the boundary with
+  project-state — Beads is task-graph state,
+  project-state is status/decision state; complement
+  or collision must be settled before any
+  integration shape is proposed; (b) version and
+  migration policy — pin bd + Dolt like every kit
+  tool, a post-fix floor version (the config-trust
+  fixes are the floor), JSONL export as the portable
+  fallback, never auto-upgrade a repo's database
+  across a one-way migration; (c) config-trust
+  review of `.beads/` under the agent-mode lens
+  before any repo-kit surface reads or writes it;
+  (d) the integration shape — ns-30 module, ns-36
+  defaults template, or both.
+
+- [ ] ns-38 · CANDIDATE: the spec/convention template
+  substrate for ns-36 (research landed via the devbox
+  chat, 2026-12-06; headline claim re-verified here
+  against the primary repo the same day). QUESTION:
+  through what does repo-kit ship its editable
+  defaults — an adopted spec toolkit's template
+  machinery, or its own thin template layer beside
+  the project-state/ADR templates?
+  SPEC-KIT (GitHub's; MIT; ~154k stars; 251 releases;
+  created 2025-08): DOES NOT require GitHub — verified
+  from the repo's own README: prerequisites are
+  Python 3.11+, uv, and a supported coding agent;
+  `specify init` scaffolds a local `.specify/` tree
+  (constitution, spec/plan/tasks templates, scripts)
+  plus per-agent command files, and the workflow runs
+  inside whatever agent is launched in that
+  directory; offline/behind-firewall use with local
+  sources and self-hosted catalogs is a documented
+  capability; production use on self-hosted GitLab is
+  reported on the devbox side. The GitHub coupling is
+  branding/distribution only. Its preset/extension/
+  bundle machinery is a genuine defaults-distribution
+  mechanism — a repo-kit defaults pack could BE a
+  spec-kit preset/bundle. Counterweight: it is now a
+  process PLATFORM (extensions, workflows, catalogs),
+  heavier than a template folder, evolving fast;
+  adopting it makes the defaults layer a tenant of
+  someone else's platform.
+  OPENSPEC (Fission-AI; MIT; v1.8.0; ~63–76k stars):
+  explicitly tool- and host-agnostic; pure Markdown
+  in git — `openspec/specs/` as source of truth plus
+  `openspec/changes/` (proposal, spec deltas, design,
+  tasks); 30+ harness integrations. Lighter, and the
+  specs-vs-changes split suits brownfield repos; its
+  files-only shape is closest to the kit's existing
+  template philosophy (plain files, editable, no
+  runtime).
+  ALSO SURVEYED, dispositioned out: BMAD-METHOD (a
+  full persona-driven methodology — more process than
+  an 80/20 defaults pack wants); Kiro specs (the
+  three-file pattern is portable Markdown, but the
+  tool is Kiro-only and proprietary — borrow the
+  pattern, not the tool); Taskmaster (starts after
+  the spec exists, no spec/design templates of its
+  own, maintenance slowed — and its territory is
+  ns-37's anyway).
+  DISPOSITION: spec-kit and OpenSpec both ACCEPTED
+  as candidates for the same post-v0.5 spike family
+  as ns-37, under ns-36; nothing adopted, nothing
+  enters a build list. The spike is hands-on: run
+  both against one sample project and judge (a)
+  out-of-box distance to the ns-36 goal for a
+  no-opinions user, (b) editability of everything it
+  lays down, (c) weight added to the repo and the
+  user's machine, (d) whether repo-kit's defaults
+  read as a pack ON the substrate or as the kit's
+  own layer merely informed by it. Defaults content
+  is written ONCE, after the substrate is chosen —
+  writing it for two substrates is the waste this
+  entry exists to prevent.
+  SPIKE RESULT (devbox side, 2026-12-06, primary
+  sources both repos/docs; full brief in the devbox
+  project record): spec-kit 35 vs OpenSpec 33 across
+  9 axes — a genuine split, but the axes do not weigh
+  equally for ns-36's promise. DECISIVE AXIS:
+  distribution is a category gap, not a margin —
+  spec-kit has presets (stackable, priority-ordered
+  overrides), extensions, bundles, and public +
+  private/self-hosted catalogs with one-command
+  pinned installs; OpenSpec has real customization
+  (config.yaml, forkable schemas) but NO distribution
+  mechanism — a repo-kit schema would ship as a
+  folder users copy by hand, which fails ns-36's
+  one-step, out-of-the-box test for non-experts.
+  Spec-kit also wins greenfield (constitution-first
+  guided pipeline vs one-shot propose — scaffolding
+  exactly where a blank-page user needs it). OpenSpec
+  wins artifact aging (standing spec + delta changes
+  vs per-feature folders that go stale; spec-kit's
+  converge mitigates per-feature only), brownfield
+  (brownfield-first + onboard command), and lightness
+  (~3x less Markdown per feature; partial adoption is
+  fluid). MAINTENANCE, corrected: spec-kit's upgrade
+  path is the safer one (manifest-aware, refreshes
+  managed files only when locally unchanged, never
+  touches specs/plans/constitution); OpenSpec's
+  lightness moves maintenance into user discipline
+  (skip the archive step and the standing spec drifts
+  — its most-documented complaint) and it has shipped
+  one full breaking migration in ~16 months; spec-kit
+  churn (251 releases in ~15 months) is the mirror
+  risk — pin versions. Opinionation: spec-kit is less
+  rigid than reputed (independent entry points, an
+  official lean preset) and its ceremony is attackable
+  by shipping a slimmed custom preset. A hybrid
+  (spec-kit init + OpenSpec changes) was considered
+  and rejected by the research: two spec formats is
+  the wrong complexity for this audience.
+  DISPOSITION (Muse, 2026-12-06): AGREE with the
+  devbox recommendation — SPEC-KIT as the substrate.
+  The spike answers this entry's earlier lean toward
+  OpenSpec's files-only shape: lightness is real, but
+  it bills the maintenance to user discipline, and
+  ns-36's user is defined by not having any. Two
+  repo-kit conditions attach: (a) PINNING — the
+  spec-kit version is pinned like every kit tool,
+  and the defaults pack ships as repo-kit's OWN
+  pinned preset artifact, never a third-party catalog
+  dependency; a preset ships executable scripts, so
+  the supply-chain responsibility is repo-kit's and
+  is treated that way. (b) SLIM BY DEFAULT — the pack
+  is a slimmed custom preset in the lean direction,
+  not the full ceremony; the aging cost (OpenSpec's
+  winning axis) is accepted as known, mitigated by
+  the converge step. STATUS: disposition recorded;
+  the ruling is the owner's.
+  CORRECTION + OWNER LEAN (2026-12-06, via the devbox
+  chat): the converge mitigation above is WRONG as
+  stated — converge reconciles a feature's spec
+  against its own implementation (per-feature drift);
+  it does NOT fix corpus staleness (cross-feature
+  spec updates). The disposition's condition (b)
+  stands, but the aging cost is mitigated only
+  partially, by convention and layering: feature
+  specs treated as historical intent records (code +
+  tests as current truth), the constitution as the
+  living project-wide layer, and the ns-28 knowledge
+  map flagging superseded specs. OWNER LEAN: Spec
+  Kit — rationale: the priority is "install our
+  pack, get working defaults, in one step, especially
+  on a new project" (the 80/20 target); users with
+  stronger spec opinions will build their own anyway.
+  His one reservation is the staleness axis above. A
+  lean, not a ruling — the ruling still lands in
+  this chat's process.
+  ADDENDUM (owner follow-up, 2026-12-06, via the
+  devbox chat — two clarifications from his pushback
+  on the staleness point): (1) THE STALENESS
+  MECHANISM IS SCATTER, NOT IMMUTABILITY. Spec-kit
+  folders are editable markdown; nothing locks them.
+  The problem is organisation: folders are by
+  FEATURE, so one behaviour (e.g. login) is described
+  across every folder that touched it, with no index
+  of which folders describe which behaviour, and no
+  workflow step owns updating old folders when a new
+  feature changes shared behaviour. OpenSpec's
+  standing spec is organised by BEHAVIOUR — one place
+  per behaviour — and its archive step routes each
+  change into that place. A generated handbook/index
+  over spec-kit's folders is possible but is a BUILD
+  item (it is the ns-28 knowledge map) and mitigates
+  the scatter rather than eliminating it.
+  (2) TEMPLATE EVOLUTION vs FILLED FILES: spec-kit's
+  integration upgrade is manifest-aware — it
+  refreshes managed templates/scripts only when
+  locally unchanged, blocks and asks if the user
+  modified them, and never touches filled specs,
+  plans, or the constitution; template improvements
+  therefore apply automatically to FUTURE features.
+  Propagating a template change INTO already-filled
+  files exists in no system — OpenSpec schemas and
+  repo-kit's own ADR templates have the same
+  property. Filled records are history, migrated
+  manually only when wanted.
+  ADDENDUM 2 (owner mental-model check, 2026-12-06,
+  via the devbox chat — a framing correction):
+  "OpenSpec is just a handbook; Spec Kit actually
+  builds things" is WRONG. BOTH are active
+  spec-workflow tools: each installs a folder
+  structure and agent commands into the repo,
+  generates spec/plan/task documents, and drives the
+  agent through a loop (OpenSpec: propose / apply /
+  archive, plus structural validation — not a passive
+  record). And NEITHER installs the project's actual
+  dev toolchain: Spec Kit scaffolds the spec PROCESS.
+  The linting/formatting/testing defaults in a
+  repo-kit pack would be repo-kit-AUTHORED content
+  (config files, scripts) carried by the
+  preset/bundle mechanism and executed by the real
+  underlying tools — the substrate distributes; it
+  does not supply that cargo. Pack-design layering
+  to keep separate: team conventions ("how we work"
+  — Spec Kit's constitution layer) vs behaviour
+  specs ("what the system does" — its per-feature
+  specs). What remains decisive is unchanged: only
+  Spec Kit has the distribution system (presets /
+  bundles / catalogs) that lands a third-party pack
+  in a new repo in one step.
+  RULED (owner, 2026-12-06): SPEC KIT is the
+  substrate, with the disposition's two conditions
+  (pinning + repo-kit-owned preset artifact; slim
+  preset by default) — recorded as ADR-008. The
+  defaults-pack build itself remains post-v0.5 work
+  under ns-36, sequenced with the ns-37 spike; this
+  ruling decides the substrate only and changes no
+  build order.
+  TRIAL ORDERED (owner, 2026-12-06, on Muse's
+  recommendation): before the ruling is treated as
+  settled, a light hands-on trial — both tools, one
+  identical sample project (a tiny Python CLI), each
+  driven through its full loop for two features, the
+  second deliberately changing behaviour the first
+  specified (the scatter probe). The desk spike's
+  factual errors (the converge claim, the handbook
+  framing) are the stated reason: the remaining
+  questions are feel and friction, which reading
+  cannot answer. Trial workspace:
+  ~/workspace/your_files/repo-kit-spec-trial/ (REPORT.md
+  lands there). ADR-008 stands unless the trial's
+  evidence justifies superseding it; the trial's
+  disposition addendum files here when it lands.
+  TRIAL RESULT (2026-12-06; full report:
+  ~/workspace/your_files/repo-kit-spec-trial/REPORT.md;
+  both loops completed with real implementations and
+  passing tests; OpenSpec as trialed was 2.3.0 — the
+  desk research had been against 1.8.0, a version
+  note that itself validates running the trial).
+  VERDICT: ADR-008 STANDS — the ruling's decisive
+  premise (distribution) was confirmed hands-on: the
+  preset mechanism is real, and a template edit was
+  served by the resolver for the next feature in the
+  same minute; OpenSpec still has no distribution
+  mechanism (its pack story remains "copy this
+  folder"). The staleness cost was ALSO confirmed,
+  in its strongest form: across Spec Kit's whole
+  loop, NO step ever opens a prior feature's spec
+  (verified mechanically — the only sibling-folder
+  reference is picking the next number); converge is
+  append-only and structurally excludes spec.md.
+  After Feature 2 shipped, Feature 1's spec stood
+  contradicted, and the corpus was kept honest only
+  by the trial agent's unprompted memory (a task no
+  tool requested, three files hand-annotated).
+  OpenSpec's loop, by contrast, routed the change to
+  the standing spec and archived it into exactly one
+  current description. TWO COMFORTS WEAKENED:
+  (1) Spec Kit has NO deterministic checking anywhere
+  in its loop (no structural validation of specs,
+  tasks, or cross-artifact consistency); OpenSpec's
+  CLI validates, tracks state, and serves the
+  capability inventory as data — only OpenSpec can
+  CHECK a pack, only Spec Kit can DISTRIBUTE one.
+  (2) ADR-008's condition (b) is only partly in the
+  pack's gift: a preset can slim the ARTIFACTS but
+  not the loop's instruction load (~1,400 lines of
+  command files per cycle, ~40% repeated boilerplate,
+  which presets do not compose). TWIST, verified
+  verbatim from the CLI: OpenSpec's deterministic
+  spec merge is in upstream maintenance mode
+  (issue #2033) — the fallback's core advantage has
+  a rot risk; re-check if the fallback is ever
+  seriously reconsidered. TRIAL-DERIVED PACK
+  REQUIREMENTS (for the ns-36 pack design): (i) the
+  slim preset folds research.md/data-model.md into
+  plan.md as conditional sections, drops contracts/
+  as a separate artifact at small scale, and takes
+  converge out of the default flow (~200
+  lines/feature, closing most of the Markdown gap);
+  (ii) the pack states plainly that the command-file
+  instruction load is not preset-addressable;
+  (iii) the pack ships the cross-feature discipline
+  the substrate lacks — a Behaviour Index section in
+  the spec template plus a plan-step check of prior
+  specs for touched behaviours (both prototyped in
+  the trial; the template accepted the index
+  immediately). Trial friction worth the record: uv
+  was absent and had to be installed before Spec
+  Kit's one-step story could start (the pack must
+  expect to check/install it); OpenSpec's generic
+  integration installs skills machine-globally by
+  default (a --scope project flag exists). If ruled in, the
+  defaults-pack build is post-v0.5 work under ns-36,
+  sequenced with the ns-37 spike.
+
+- [x] ns-39 · INIT COMPLETES THE SETUP + UNINSTALL
+  LEAVES NOTHING BEHIND (owner-ruled 2026-12-07, in
+  the pareto-repo-kit chat, arising from the v0.5
+  preface's item-O and item-K flags; built same day
+  as a named rider on the v0.5 round). Three parts:
+  (P) repo-kit init IS the start of a new project:
+  if the target folder is not inside a git repo, init
+  runs `git init` and announces it (with the
+  add-a-remote one-liner); a `--remote <url>` flag
+  sets origin when none exists and never overwrites
+  an existing one; the closing prints the add-remote
+  step whenever the repo has no remote; re-running
+  init stays idempotent, which is also how a user
+  adds the remote later — no settings command.
+  (Q) When the hook cannot be installed, init exits
+  NON-ZERO with the plain explanation and the
+  concrete remedy (the O flag's resolution — the
+  owner ruled against exit 0; the distinct
+  "partial success" code was not adopted).
+  (R) Uninstall sweeps the one-push allowance file
+  (repokit-override.json) from EVERY linked
+  worktree's git directory, not just the common one —
+  the owner's standard: an uninstall that leaves
+  files behind makes the user wonder what else was
+  missed. The filename is repo-kit-specific and
+  lives inside git's own directories, so the sweep
+  cannot touch user files (a decoy-file suite case
+  proves it). BUILT 2026-12-07: af97897 (P),
+  ae2d584 (Q), cfd6d0c (R); suite cases for each,
+  discrimination-tested; full suite verified
+  137 passed / 20 failed (the known sandbox
+  hook-path baseline only) / 2 skipped. Note: item
+  P supersedes the preface's item-O "skipped on a
+  non-repo" behaviour — that state is now reachable
+  only when git init itself fails.
+
+- [ ] ns-40 · SPEC KIT PROCESSES BEYOND SDD —
+  research + adoption questions (owner, 2026-12-07,
+  from reading the Spec Kit README; post-v0.5,
+  sequenced with the ns-36 pack design; a devbox
+  cross-post is owed when the devbox round starts).
+  FACTS from the README (verified 2026-12-07):
+  Spec Kit presents three processes — SDD in core;
+  BUG FIXING and IDEA ASSESSMENT as bundled
+  EXTENSIONS, installed when needed (`specify
+  extension add bug` / `add assess`). Bug fixing:
+  /speckit-bug-assess → -bug-fix → -bug-test,
+  reports in .specify/bugs/<slug>/, final verdict
+  verified / partial / failed (only verified
+  confirms the fix). Idea assessment: -assess-intake
+  → -research → -define → -shape → -decide,
+  artifacts in .specify/assessments/<slug>/,
+  decision go / needs-clarification / kill, and on
+  a go the decision.md handoff summary feeds
+  /speckit-specify. Their constitution example is
+  a one-line prompt: "Create principles focused on
+  code quality, testing, and maintainability."
+  QUESTIONS for the spike: (1) EVIDENCE — does
+  spec-driven development measurably help models
+  stay on-spec and on-plan? (Motivating report:
+  GPT-6.2 in Codex drifting off-spec; look for
+  studies/benchmarks, not testimonials.) (2) PACK
+  INVOCATION SHAPE (owner sketch): repo-kit asks
+  for a short project description at setup; the
+  constitution ships DEFAULTED — their three
+  principles plus efficiency and
+  anti-over-engineering (ponytail concepts + our
+  own) — and stays replaceable later. Evaluate
+  against the ns-36 filled-content requirement.
+  (3) BUG WORKFLOW — adopt the extension as-is,
+  bundle it in the pack, or build lighter? Its
+  verdict discipline (a recorded verification
+  artifact; only "verified" closes a bug) vs an
+  agent free-iterating: real value for a vibe
+  coder, or ceremony? Compare alternatives.
+  (4) IDEA ASSESSMENT — same question: a recorded
+  go/kill with evidence vs talking to the agent;
+  note its decision record would feed the ns-28
+  provenance map. (5) PLACEMENT — repo-kit ships
+  cargo; devbox hosts the agent that runs these
+  processes. The spike recommends a home (or a
+  split) rather than assuming repo-kit.
+- [ ] ns-41 · QUEUED AMENDMENT (owner-ruled
+  2026-12-07, after the v0.5 round was built and
+  its packet sent; builds after the v0.5 review
+  loop closes): a FRESH REVIEWER packet — a
+  bounded orientation packet that brings a cold
+  reviewer up to speed on where a project
+  STANDS, as distinct from the diff packets
+  ns-27 serves. (The owner's usage exposed a
+  terminology collision: the shipped "base
+  review packet" is the last-review ANCHOR — a
+  position marker — not an orientation
+  artifact. The improvised alternative to date
+  was handing over the whole repo, which burns
+  tokens.) Shape, reusing ns-27's discipline
+  (deterministic parts generated, agent parts
+  labeled, hard budget cap, nothing silently
+  truncated): (a) status — purpose, current
+  state, finished / in-progress / deferred,
+  known gaps, from PLAN's state sections and
+  the project-state surfaces; (b) decisions —
+  the ADR index + full text of accepted ADRs
+  (by budget priority when they cannot all
+  fit); (c) planning documents in full WHEN
+  THEY FIT the cap — what does not fit is
+  named with its expansion path, never dropped
+  quietly; (d) the codebase map + how to run
+  the checks + the latest verification
+  snapshot; (e) review instructions + the
+  --expand path for anything else. It does NOT
+  advance the last-review anchor (it is not a
+  diff review); once a fresh reviewer is
+  oriented, the anchor is set to HEAD and
+  subsequent packets are deltas. RIDER: rename
+  the user-facing term — the anchor becomes
+  the "last review point" in docs and closing
+  messages; --show-base/--set-base spellings
+  stay as the power path.
+- [ ] ns-42 · QUEUED AMENDMENT (owner-ruled
+  2026-12-07, same sequencing as ns-41; shape
+  refined the same day): `repo-kit start` — a
+  single universal front-door command over the
+  three scopes a first run touches (person/
+  machine, repo, hosted repo), with init /
+  setup / provision kept as the stable engine
+  underneath (the ns-27 pattern: plain surface,
+  power path preserved). START IS DETECT-AND-
+  FILL: it does whatever is missing and skips
+  whatever is done, silently for completed
+  steps. Person scope: no private pattern list
+  in the tooling checkout → run the pattern
+  interview; present → skip (global answers are
+  never re-asked by start; changing them is
+  setup --force / a deliberate path). Repo
+  scope: not a git repo → init's git-init step;
+  kit not installed → scaffolding + hook;
+  per-repo questions UNANSWERED FOR THIS REPO
+  (language defaults, adoption, integrations)
+  → ask them; answered → skip. Start asks only
+  missing answers; SETUP remains the deliberate
+  re-ask / change-my-answers surface (the
+  re-ask rule already lives there). Hosted
+  scope: a remote exists and gh can read it →
+  check visibility and provisioning state,
+  offer what's missing (ruleset variant in
+  plain words; CodeRabbit when public); no
+  remote → local only + the one later step
+  printed. DETECTION LIMITS, stated honestly:
+  language/tooling detection reads the LOCAL
+  checkout (repo markers, package.json,
+  Makefile — CI workflow files are local files
+  and visible, but inferring a tool setup from
+  arbitrary CI YAML is out of scope, a known
+  blind spot); hosted checks go through gh/API
+  and cover metadata + rulesets, NOT third-party
+  App installations (whether the CodeRabbit App
+  is installed on the hosted repo is not
+  reliably checkable from outside — a local
+  .coderabbit.yaml means the config half is
+  done; the App step is reminded once, never
+  claimed verified); anything uncheckable
+  (no gh, no auth, private + no access) is
+  SKIPPED WITH A NOTE, never a silent pass and
+  never blocking the rest. Flags carve the
+  power paths: --local-only, --hosted-only, and
+  a flag equivalent for every question.
+  (a) CodeRabbit moves from the standalone
+  `init --coderabbit` flag into this flow (the
+  flag stays as the scripted equivalent):
+  PUBLIC → one short screen — recommended as
+  an optional PR reviewer, comments-only
+  config, the training-terms disclosure in
+  plain words, the Learnings opt-out explained
+  as a SEPARATE switch (stops stored Learnings
+  embeddings; does not change the open-source
+  training carve-out) — then "Enable
+  CodeRabbit? [y/N]", default No (a hosted
+  service with training terms is a consent
+  question, not a formatting default); PRIVATE
+  → no recommendation, the paid path as
+  information only; UNKNOWN → ask or warn,
+  never assume public. On yes: seed config +
+  checklist, print the one manual step (the
+  GitHub App install). Background: init and
+  setup grew from different jobs (init =
+  per-repo scaffolding + hooks; setup =
+  per-person pattern list, later also the
+  defaults offer) and setup ended up holding
+  two scopes at once; the seam sits where a
+  new user will not find it — a user who runs
+  only init never meets the pattern interview.
+  STRATEGY CHECK: the owner sent this shape to
+  the primary reviewer for a strategy-only
+  second look (2026-12-07, separate from the
+  v0.5 code packet); feedback returns under
+  the direct-loop trial and is dispositioned
+  with the amendment's build, not before.
+  STRATEGY FEEDBACK RECEIVED (2026-12-07;
+  filed at review/feedback/2026-12-07-v050-
+  strategy-feedback-ns42.md): `start` endorsed
+  decisively over chaining + signposting, with
+  one design sharpening and one disagreement.
+  Sharpening: start is a CHECKLIST WITH A
+  MEMORY, not a wizard — every run opens and
+  closes with the same fixed checklist (each
+  line DONE / ASKED NOW / SKIPPED AND WHY /
+  COULDN'T CHECK); idempotent + resumable as
+  an explicit commitment. Skip taxonomy:
+  verifiably-done may skip asking but never
+  skip stating; answered-but-decaying state
+  (visibility, provisioning) is RE-VERIFIED
+  every run with changes surfaced; uncheckable
+  items are noted on the CLOSING checklist,
+  not mid-run; presence is not correctness —
+  check content where cheap, else the line
+  says "found," not "verified," and known-
+  unchecked items (hook firing, tooling
+  currency, pattern-list contents) appear as
+  such. Wording discipline: "a ruleset is
+  present," never "this repo is protected."
+  Detection scopes to the tooling checkout
+  start runs from, named on the checklist.
+  Naming `start` endorsed (init-as-front-door
+  rejected); every closing teaches resumability
+  ("run start again — it picks up what's still
+  open"). DISAGREEMENT (registered, for the
+  owner's ruling at build time): the hosted
+  scope is the riskiest part of the door —
+  ship local-first with the hosted section
+  VISIBLY SEPARATED on the checklist (own
+  heading, own "needs gh" note), not
+  interleaved as steps of one flow.
+  OWNER RULING on that disagreement
+  (2026-12-07): the reviewer's separation is
+  adopted, behind the same door — the flow is
+  local-first, and at the end of the local
+  questions a clearly delineated hosted
+  section ASKS ("set up CI on your hosted
+  repo?") rather than interleaving. The
+  section must state plainly, in two lists,
+  what CI DUPLICATES (the local checks re-run
+  server-side as an unbypassable backstop,
+  with released tooling) and what is GENUINELY
+  NEW in CI (ruleset enforcement that cannot
+  be bypassed locally, checks on machines
+  without the tooling, map refresh write-back,
+  the dashboard). The owner's use case wants
+  both scopes when setting up either — the
+  door offers both; the delineation, not a
+  scope cut, is the fix. FRONT-DOOR NAME
+  STILL OPEN (2026-12-07): `start` vs
+  generalizing `setup` (the incumbent
+  questionnaire name); this entry's `start`
+  is a placeholder until the owner rules.
+  NAME NARROWED (owner, 2026-12-07, later):
+  `start` is out — the choice is now
+  generalizing `setup` vs NO WORD AT ALL
+  (bare `repo-kit` as the front door). Note
+  for the bare option: today a bare
+  invocation is an argparse error (exit 2,
+  the 13 job names in braces) — the least
+  friendly landing the CLI has, and nothing
+  relies on it; --help stays the full
+  reference either way. A bare run would
+  print the live-computed checklist
+  (read-only when non-interactive; at a
+  terminal it offers to fill the gaps) — no
+  hints FILE: a generated file would need
+  refresh machinery to stay true, and a
+  computed checklist is true by construction.
+  Decision still open.
+- [ ] ns-43 · QUEUED AMENDMENT (owner-ruled
+  2026-12-07; the v0.5.1 queue is ns-41 +
+  ns-42 + ns-43 + ns-44, building after the
+  v0.5 review loop closes): a fifth,
+  user-owned slot in repo-kit.toml — one
+  optional `custom` key beside format-check /
+  lint / build / test, for tooling that maps
+  to none of the four (a bespoke scanner, a
+  docs checker, a house formatter in check
+  mode). Same contract as the other slots:
+  runs after test, exit code decides, output
+  surfaces in the report and the stamp's
+  repo-checks record. Absent unless the user
+  writes it; never asked about in setup or
+  start; maintained entirely by the user (two
+  customs chain inside the one slot with &&).
+  Unknown keys OTHER than custom keep failing
+  closed — the typo protection is the point.
+  Explicitly NOT a plugin/hook system: one
+  extra key in the existing tier, no new
+  mechanism (owner ruled out a second hook
+  system 2026-12-07).
+- [ ] ns-44 · QUEUED AMENDMENT (owner-ruled
+  2026-12-07; v0.5.1 queue, same sequencing):
+  per-check ADVISORY state — the missing
+  middle rung between the one-push override
+  and --off. Today a check either blocks
+  (patterns, gitleaks, hygiene, shellcheck,
+  osv-scanner, repo-checks) or is report-first
+  by the kit's design (duplication,
+  complexity), or is off entirely (does not
+  run, findings lost). Advisory = the check
+  still runs, still prints everything it
+  found, but its failure does not block the
+  push. Motivating failure mode: one check
+  false-positives a user during setup, before
+  they have gotten any value, and they
+  uninstall the whole kit — advisory is the
+  pressure valve that keeps the other checks
+  alive. Shape: `repo-kit checks --advisory
+  NAME` / `--blocking NAME` beside --off/--on,
+  same per-repo config store; defaults exactly
+  as shipped (blocking class blocks,
+  report-first stays report-first); NO setup
+  or start question — it is a deliberate
+  hand-flip for a user who has hit the wall.
+  Guardrails: the downgrade is recorded in the
+  stamp and printed in the report as
+  advisory-with-findings (an accepted,
+  recorded weakening, the coverage-gap
+  pattern — never silent); one caution line at
+  the moment of choice for the secrets checks
+  (warning where the choice is made, not a
+  per-push nag); AGENT MODE IGNORES advisory
+  exactly as it ignores --off (ADR-001 — in
+  agent mode this is the supervisor's
+  province). Downgrade-only in v0.5.1:
+  promoting a report-first tier to blocking
+  is out of scope unless a real case asks.
 
 ## Open decisions
 
