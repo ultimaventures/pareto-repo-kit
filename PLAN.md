@@ -1484,11 +1484,7 @@ commit as the work itself**:
   not silently changed. The round is
   reviewer-clean; what remains is the owner's
   apply -> PR -> tag flow and filing the CI
-  logs. The owner also made the direct-return
-  arrangement standing for this reviewer
-  (2026-12-07) — feedback comes to the builder
-  chat as a matter of course now, decisions
-  still surface to him.
+  logs.
   ITEM (2) BUILT (2026-12-07; commits
   fb5b6ff..a442626): the OSV-Scanner tier.
   osv-scanner 2.7.1 pinned in tools/dependencies.txt
@@ -2755,7 +2751,127 @@ commit as the work itself**:
   spec-driven development measurably help models
   stay on-spec and on-plan? (Motivating report:
   GPT-6.2 in Codex drifting off-spec; look for
-  studies/benchmarks, not testimonials.) (2) PACK
+  studies/benchmarks, not testimonials.)
+  SPIKE RUNNING (owner requested 2026-12-07):
+  question (1) broadened at his ask into four —
+  SDD evidence; atomic-tasks + tests-first
+  evidence; token economics of context /
+  orchestration techniques (gains worth their
+  tokens); negative/null results. Report lands
+  at ~/workspace/your_files/sdd-agent-evidence-
+  spike.md; findings record here when it
+  returns. Results also feed the devbox side
+  (his atomic-task/test orchestration idea
+  lives there; cross-post owed). SPIKE
+  RETURNED (2026-12-07; full report at
+  ~/workspace/your_files/sdd-agent-evidence-
+  spike.md, every claim sourced + evidence-
+  labelled). Headline: specification
+  INFORMATION measurably helps; spec WORKFLOW
+  CEREMONY has no audited positive evidence.
+  (a) Spec completeness shows a controlled
+  dose-response (pass rates 89% -> 56% as
+  detail is stripped); spec elicitation
+  before coding gained +2.7-7.2pp at
+  +48-130% cost. But the one controlled
+  trial of the actual tools (pre-registered,
+  hidden tests) found Spec Kit -1.6pp vs NO
+  setup and all process arms trailing a
+  six-line disciplined setup by ~11-15pp;
+  an 88k-PR field study supported none of
+  SDD's five vendor defect claims (author's
+  caveat: it measured ticket artifacts, as
+  no sampled repo commits SDD output). Both
+  public vendor head-to-heads failed audit.
+  Spec staleness is unmeasured anywhere.
+  (b) The strongest replicated result is not
+  specs at all: FIXED ground-truth tests
+  given before implementation (+8.5-12pp,
+  surviving private suites) + an execution-
+  feedback loop, agent barred from editing
+  the tests. Test-gaming is measured and
+  large (ImpossibleBench: a frontier model
+  cheated on 76% of spec/test-conflict
+  tasks) — test-access policy is a security
+  property. (c) Decomposition pays as a
+  FIXED PIPELINE that shrinks context
+  (Agentless beat SWE-agent at ~1/6 the
+  tokens) and hurts as multi-agent
+  coordination over sequential work
+  (-39-70%). (d) Instruction files: faster/
+  cheaper, NOT more correct, +20% inference
+  cost when long; overviews useless;
+  non-standard practices are the legit use.
+  Self-critique without external signal is
+  zero-to-negative; verifier loops need
+  independent/grounded signal. Fan-out
+  gains are substantially purchased compute
+  (~15x tokens, research tasks not code).
+  Compaction and codebase maps: mechanis-
+  tically justified, directly unmeasured.
+  PACK CONSEQUENCES (for ns-36/ns-40
+  design): ship the checklist, not the
+  ceremony (one-page testable acceptance
+  criteria); constitution tiny, only
+  unguessable project rules; tests are the
+  quality mechanism, specs the coordination
+  mechanism — say so in the pack docs;
+  atomic tasks sequenced through ONE agent
+  with verification between steps, no
+  fan-out; never market defect reduction;
+  ship a lightweight self-check habit with
+  the pack. ADR-008 is NOT disturbed by
+  this: the substrate ruling was about
+  distribution machinery, and the pack was
+  always to be slim — the evidence now says
+  slim is also where the value is. Devbox
+  cross-post still owed. CLARIFICATIONS
+  (owner questions, 2026-12-07): (1) TEST
+  ACCESS — the protection is NOT hiding the
+  tests. In TDFlow the human-written tests
+  ARE the task definition and the agent
+  reads them (visible tests are also where
+  the +8.5-12pp specification gain comes
+  from). The constraint is IMMUTABILITY +
+  OWNERSHIP: the agent may read and run the
+  tests but cannot edit the test files, the
+  runner, or the pass criteria; the harness
+  holds the canonical copy and re-runs
+  pristine tests; final grading uses
+  separate hidden tests. TDFlow's 7-in-800
+  hacking rate came from a constrained
+  toolset making test-editing hard, counted
+  as failures on inspection. Rule for any
+  pack/harness design: tests are read-only
+  ground truth owned by the harness, never
+  by the agent being graded. (2) FIXED
+  PIPELINE, defined — a predetermined stage
+  sequence with fixed inputs/outputs and no
+  roaming agent deciding its next move:
+  Agentless (Xia et al., FSE 2025;
+  open-source research system) runs
+  localise -> repair -> validate, each stage
+  receiving only the distilled artifact of
+  the last (locations and code SKELETONS,
+  not whole files or a growing transcript).
+  SWE-bench Lite, GPT-4o: 32.0% resolved at
+  ~78k tokens/instance vs SWE-agent's 18.3%
+  at ~498k. The saving is context
+  discipline: decomposition as
+  context-shrinking, not coordination.
+  Candidate for devbox as a PATTERN (the
+  stage design is copyable even if the
+  research code is not adopted whole).
+  ROUTING (2026-12-07): devbox-relevant
+  findings cross-posted to the devbox chat
+  for its project record; execution-layer /
+  security findings (test access, verifier
+  signal, fan-out) cross-posted to the
+  local agent harness chat. The AI-plans
+  chat is NOT expanded — its remit stays
+  plans/limits; this is methods evidence
+  and lives with the methods projects, the
+  report file as the shared source. (2) PACK
   INVOCATION SHAPE (owner sketch): repo-kit asks
   for a short project description at setup; the
   constitution ships DEFAULTED — their three
@@ -2965,7 +3081,104 @@ commit as the work itself**:
   hints FILE: a generated file would need
   refresh machinery to stay true, and a
   computed checklist is true by construction.
-  Decision still open.
+  Decision still open. REFINED (owner,
+  2026-12-07, later still): the owner's
+  current leaning is a HYBRID — bare
+  `repo-kit` prints the checklist as a
+  READ-ONLY status surface, headed by the
+  routing line: when the repo is configured,
+  "run `repo-kit setup` to change any of
+  this" (plus, for anything setup does not
+  surface, the named config file to edit);
+  when nothing is configured yet, it prints
+  the blank checklist and "run `repo-kit
+  setup` to start". `setup` stays the action
+  and change surface; bare is how you SEE
+  where you stand. The open choice is now:
+  setup-as-the-door vs this hybrid vs bare
+  as the full door. Reviewer feedback on the
+  shape requested 2026-12-07. REVIEWER
+  FEEDBACK RETURNED (2026-12-07; full text at
+  review/feedback/2026-12-07-ns42-frontdoor-
+  shape-feedback.md): C's surface + A's
+  scope — bare = see (read-only, fast, never
+  prompts, exit 0 for every reportable state
+  incl. not-a-repo as one guidance line;
+  header routes to setup, one line routes to
+  --help; hosted lines check fast or print
+  "not checked" with the reason), setup =
+  change (the FULL door incl. the separated
+  hosted section). B rejected outright
+  (prompts/side effects on the most
+  accidental invocation). The see/change
+  split does NOT recreate two-doors: that
+  problem was two ACTION doors with silent
+  skips; bare changes nothing. Design rule
+  proposed: every checklist line changeable
+  by exactly one of {setup, a named file edit
+  the line itself names} — a third route is a
+  smell to surface. Blank-state requirements:
+  neutral "nothing here yet" header,
+  top-level items only, the routing line the
+  strongest element on screen. OWNER RULED
+  (2026-12-07): ADOPTED — C's surface + A's
+  scope. Bare `repo-kit` = status (read-only
+  checklist), `repo-kit setup` = the full
+  door. ONE PLACEMENT CHANGE from the
+  reviewer's draft: the routing lines go at
+  the BOTTOM of the checklist, not the top —
+  a terminal leaves the user's eyes at the
+  bottom of the output when the command
+  finishes; a header line forces a scroll
+  back up. Both footer lines ride there: the
+  setup route ("run `repo-kit setup` to
+  start / to change any of this") and the
+  --help reference line. Blank-state
+  requirements stand (neutral header,
+  top-level items only; the footer routing
+  line is the strongest element). SAME
+  RULING, --help: today `--help` prints the
+  full argparse docstring wall (all thirteen
+  jobs, unabridged) — a reference dump, not
+  help. With this item, `--help` becomes a
+  CURATED, SUCCINCT surface: what repo-kit
+  is in one or two lines; the two everyday
+  commands (bare for status, setup for
+  change); the power commands grouped by job
+  with one line each; two or three examples;
+  per-command `--help` remains the full
+  reference. The builder drafts the text;
+  brevity is a requirement, not a hope.
+  HELP DRIFT + STATE VISIBILITY (owner,
+  2026-12-07, same ruling): verified today —
+  per-command `--help` works (argparse flag
+  help lives beside the argument definitions;
+  packet's is review_packet.py's own), but
+  the command-level prose all comes from the
+  one hand-written module docstring, pinned
+  only for the job COUNT ("thirteen jobs") —
+  the prose can drift silently. Build
+  requirements: (1) single-source the command
+  table — one registry (name, handler,
+  one-line summary, state line) from which
+  the parsers AND the curated --help are
+  both generated, plus a suite case asserting
+  registry, parsers and help agree; (2)
+  every command's --help ends with a State
+  line naming where its state lives. There
+  is NO single per-repo config file (owner
+  asked): declared commands + the installed-
+  defaults marker live in repo-kit.toml (the
+  hand-editable file); checks off/on and
+  adoption declines live in git config
+  (repokit.disabled-checks /
+  repokit.declined-adoptions, inside
+  .git/config); pattern lists live in the
+  TOOLING checkout (per person, not per
+  repo). The bare checklist's lines name
+  their store the same way — this extends
+  the reviewer's two-routes rule: the route
+  a line names is setup or the NAMED store.
 - [ ] ns-43 · QUEUED AMENDMENT (owner-ruled
   2026-12-07; the v0.5.1 queue is ns-41 +
   ns-42 + ns-43 + ns-44, building after the
