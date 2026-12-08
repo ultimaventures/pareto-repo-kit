@@ -43,6 +43,18 @@
 # REPO_TOOLING_HOME variable could redirect the hook at a fake
 # checkout — reviewer round 3 item 1).
 #
+# THE REPORT (v0.5, ns-24/ns-25): after the checks (and the
+# adoption step) this dispatcher prints one review report per
+# range — verdicts, the attention list, a decisions excerpt,
+# and the verification stamp — assembled by
+# tools/gate_report.py from records THIS script kept in its
+# own variables while running the checks. The stamp is never
+# read from files the pushed tree supplies; the two files the
+# tiers append report content to (attention items, accepted-
+# gap skip notes) are created by this dispatcher in the gated
+# repo's .git directory and are named only by variables set
+# here, after the agent-mode scrub.
+#
 # CHECK PROFILES: the profile selects which checks run. Unset or
 # "full" = every executable check. "security" = only the checks
 # that stop secrets and personal patterns — 10-pattern-and-format.sh
@@ -128,7 +140,7 @@ if [ "$AGENT_MODE" -eq 1 ]; then
   export PATH
   for _v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$_v" in
-      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE) unset "$_v" ;;
+      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE|REPOKIT_REPORT_ITEMS|REPOKIT_REPORT_SKIPS) unset "$_v" ;;
     esac
   done
   # The global gitconfig lives under the agent's HOME and can
@@ -190,8 +202,10 @@ if [ -n "$_raw_disabled" ]; then
     for _entry in $(printf '%s' "$DISABLED_NORM" | tr ',' ' '); do
       case "$_entry" in
         patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
+        osv-scanner|duplication|complexity| \
         10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
-        40-shellcheck.sh) ;;
+        40-shellcheck.sh|60-osv-scanner.sh|70-duplication.sh| \
+        80-complexity.sh) ;;
         *) echo "repo-tooling: unknown check name '$_entry' in" >&2
            echo "repokit.disabled-checks — ignored (see repo-kit checks)." >&2 ;;
       esac
@@ -199,6 +213,39 @@ if [ -n "$_raw_disabled" ]; then
     set +f
   fi
 fi
+friendly_name() {
+  # The report's name for a check script (the same mapping
+  # check_disabled uses, plus the basename itself for a
+  # drop-in check the kit does not know).
+  case "$1" in
+    10-pattern-and-format.sh) printf 'patterns' ;;
+    20-gitleaks.sh) printf 'gitleaks' ;;
+    30-file-hygiene.sh) printf 'hygiene' ;;
+    40-shellcheck.sh) printf 'shellcheck' ;;
+    50-repo-checks.sh) printf 'repo-checks' ;;
+    60-osv-scanner.sh) printf 'osv-scanner' ;;
+    70-duplication.sh) printf 'duplication' ;;
+    80-complexity.sh) printf 'complexity' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# The ns-25 stamp's per-check records accumulate in a shell
+# VARIABLE (the ranges' arrangement: gate state never
+# transits a directory a same-uid process could write) —
+# "check<TAB>name<TAB>status<TAB>reason" lines under a
+# "range<TAB>expr" header per range, fed to
+# tools/gate_report.py on stdin after the checks. The
+# dispatcher is the only writer: names, exit outcomes and
+# skip reasons as IT observed them, never read back from
+# any file the pushed tree could supply.
+REPORT_ALL=""
+_report_range() {
+  REPORT_ALL=$(printf '%s\nrange\t%s' "$REPORT_ALL" "$1")
+}
+_record() {
+  REPORT_ALL=$(printf '%s\ncheck\t%s\t%s\t%s' \
+    "$REPORT_ALL" "$1" "$2" "$3")
+}
 check_disabled() {
   # $1 = check script basename. Friendly names and exact basenames
   # both count; "file-hygiene" is accepted for "hygiene".
@@ -208,6 +255,10 @@ check_disabled() {
     20-gitleaks.sh) _key="gitleaks" ;;
     30-file-hygiene.sh) _key="hygiene" ;;
     40-shellcheck.sh) _key="shellcheck" ;;
+    50-repo-checks.sh) _key="repo-checks" ;;
+    60-osv-scanner.sh) _key="osv-scanner" ;;
+    70-duplication.sh) _key="duplication" ;;
+    80-complexity.sh) _key="complexity" ;;
     *) _key="" ;;
   esac
   case ",$DISABLED_NORM," in
@@ -381,32 +432,82 @@ if [ "$AGENT_MODE" -ne 1 ]; then
   fi
 fi
 
+# Report plumbing (ns-24/ns-25, v0.5 item 5): two files in
+# the gated repo's .git directory, created by THIS
+# dispatcher (the coverage-gap state's arrangement) — the
+# tiers append attention items (REPOKIT_REPORT_ITEMS) and
+# accepted-gap skip notes (REPOKIT_REPORT_SKIPS) to them.
+# Report content only: the stamp never reads them (its
+# records live in REPORT_ALL above). Both variables are set
+# HERE — after the agent-mode scrub — so a value arriving
+# from the shell is never believed. Removed when the push
+# ends (this EXIT trap supersedes the gap state's, and
+# removes its file too).
+_rgitdir=$(git rev-parse --git-dir 2>/dev/null || echo .git)
+REPOKIT_REPORT_ITEMS=$(mktemp "$_rgitdir/repokit-items.XXXXXX" 2>/dev/null || echo "")
+REPOKIT_REPORT_SKIPS=$(mktemp "$_rgitdir/repokit-skips.XXXXXX" 2>/dev/null || echo "")
+export REPOKIT_REPORT_ITEMS REPOKIT_REPORT_SKIPS
+trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}"' EXIT
+
 fail=0
 while IFS= read -r RANGE; do
   [ -n "$RANGE" ] || continue
+  _report_range "$RANGE"
   _eligible=0
   _ran=0
+  _accounted=""
   for check in "$TOOLING_HOME"/tools/checks/*.sh; do
-    [ -x "$check" ] || continue
+    [ -e "$check" ] || continue
+    _base=$(basename "$check")
+    _name=$(friendly_name "$_base")
+    if [ ! -x "$check" ]; then
+      _record "$_name" "skipped" \
+        "check script not executable in the tooling checkout"
+      _accounted="$_accounted $_base"
+      continue
+    fi
     if [ "$PROFILE" = "security" ]; then
-      case "$(basename "$check")" in
+      case "$_base" in
         10-pattern-and-format.sh|20-gitleaks.sh) ;;
-        *) continue ;;
+        *) _record "$_name" "skipped" \
+             "profile 'security' runs only the patterns and gitleaks checks"
+           _accounted="$_accounted $_base"
+           continue ;;
       esac
     fi
     _eligible=$((_eligible + 1))
-    if check_disabled "$(basename "$check")"; then
-      echo "— check skipped (disabled in this repo): $(basename "$check")"
+    _accounted="$_accounted $_base"
+    if check_disabled "$_base"; then
+      echo "— check skipped (disabled in this repo): $_base"
+      _record "$_name" "skipped" \
+        "disabled in this repo (repokit.disabled-checks)"
       continue
     fi
-    echo "— check: $(basename "$check") (range: $RANGE)"
+    echo "— check: $_base (range: $RANGE)"
     _ran=$((_ran + 1))
     # </dev/null (v0.4.8, pass 4): this loop's stdin is the
     # heredoc of ranges — a check that reads stdin would eat
     # the remaining ranges and silently uncheck them.
-    if ! "$check" "$RANGE" </dev/null; then
+    "$check" "$RANGE" </dev/null
+    _rc=$?
+    if [ "$_rc" -ne 0 ]; then
       fail=1
+      _record "$_name" "failed" "exit $_rc"
+    else
+      _record "$_name" "passed" ""
     fi
+  done
+  # A canonical check whose script is ABSENT from the
+  # tooling checkout is a skip with a reason in the stamp,
+  # never a silent omission (ns-25).
+  for _canon in 10-pattern-and-format.sh 20-gitleaks.sh \
+      30-file-hygiene.sh 40-shellcheck.sh 50-repo-checks.sh \
+      60-osv-scanner.sh 70-duplication.sh 80-complexity.sh; do
+    case " $_accounted " in
+      *" $_canon "*) ;;
+      *) _record "$(friendly_name "$_canon")" "skipped" \
+           "check script missing from the tooling checkout" ;;
+    esac
   done
   if [ "$_eligible" -eq 0 ]; then
     # ZERO checks ran for this range (v0.4.8, pass 4): an empty
@@ -432,6 +533,47 @@ while IFS= read -r RANGE; do
 done <<REPOKIT_RANGES
 $RANGES_NL
 REPOKIT_RANGES
+# The adoption prompt (ns-29 ADOPTION FLOW CORRECTED, owner
+# 2026-12-07): after the checks, when the push is otherwise
+# allowed, repo_adopt offers to adopt the drift the
+# repo-checks tier noticed (unadopted ecosystem
+# declarations, languages with no installed set) at the
+# terminal, and re-runs the tier with the additions — its
+# re-run can still stop this push, so it sits before the
+# verdict. Personal mode only (an agent is never offered
+# adoption), the full profile only, and only when the tier
+# itself is in force; repo_adopt is itself an offer, not a
+# check — its own failures never fail the push, only the
+# re-run's do.
+_adopt_failed=0
+if [ "$fail" -eq 0 ] && [ "$AGENT_MODE" -ne 1 ] \
+    && [ "$PROFILE" = "full" ] \
+    && ! check_disabled "50-repo-checks.sh"; then
+  if ! python3 -E -s "$TOOLING_HOME/tools/repo_adopt.py" \
+      </dev/null; then
+    fail=1
+    _adopt_failed=1
+  fi
+fi
+# The review report (ns-24) + verification stamp (ns-25),
+# one per range checked, printed after the checks and the
+# adoption step so it can carry the push's true outcome.
+# The report OBSERVES — it never gates: this module's own
+# failure changes no verdict, and its absence degrades to a
+# plain line saying the checks above are the full record.
+if [ -n "$REPORT_ALL" ]; then
+  _adopt_arg=""
+  [ "$_adopt_failed" -eq 1 ] && _adopt_arg="--adopt-failed"
+  # shellcheck disable=SC2086
+  if ! printf '%s\n' "$REPORT_ALL" | python3 -E -s \
+      "$TOOLING_HOME/tools/gate_report.py" --repo . \
+      --items-file "${REPOKIT_REPORT_ITEMS:-}" \
+      --skips-file "${REPOKIT_REPORT_SKIPS:-}" $_adopt_arg; then
+    echo "report: the review report could not be generated" >&2
+    echo "(tools/gate_report.py failed) — the check output" >&2
+    echo "above is the gate's full record for this push." >&2
+  fi
+fi
 if [ "$fail" -ne 0 ]; then
   echo "repo-tooling: a hard check failed — push stopped. Fix and re-push" >&2
   echo "(advisory warnings never stop a push; hard failures do — and an" >&2

@@ -25,6 +25,10 @@ Contents:
   range_commits()       a range's commit set, oldest first
   range_tip()           the commit a range publishes at its tip
   parse_enforced_env()  the Python half of the enforced.env grammar
+  report_item()         append an ns-24 attention item (report
+                        content only -- never a stamp input)
+  report_skip()         append an accepted-gap skip note for the
+                        ns-25 stamp's skip reasons
 
 Where the old copies disagreed, the choice made (recorded so the
 next reader does not have to re-derive it):
@@ -352,6 +356,50 @@ def parse_enforced_env(text):
             value = value[1:-1]
         env[key.strip()] = value
     return env
+
+
+def report_item(check, cls, range_expr, text):
+    """Append one attention item for the ns-24 report
+    (tools/gate_report.py) to the dispatcher-owned items file
+    named by $REPOKIT_REPORT_ITEMS -- set by the pre-push
+    dispatcher, never read from the incoming environment in
+    agent mode (the dispatcher scrubs it and sets its own).
+    Items are REPORT CONTENT ONLY: the ns-25 stamp is
+    assembled from the dispatcher's own records and never
+    reads this file, so a forged or stray item can add a line
+    to the attention list but cannot move the stamp. No file
+    named (a direct engine run, CI's in-process leg) = no-op.
+    Reporting must never break a check: every failure is
+    swallowed."""
+    path = os.environ.get("REPOKIT_REPORT_ITEMS")
+    if not path:
+        return
+    try:
+        import json
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(
+                {"check": check, "class": cls,
+                 "range": range_expr, "text": text}) + "\n")
+    except (OSError, ValueError):
+        pass
+
+
+def report_skip(check, reason):
+    """Append one accepted-gap skip note to the
+    dispatcher-owned skips file named by
+    $REPOKIT_REPORT_SKIPS (same trust shape as report_item):
+    the wrapper exited 0 because the gap was accepted, and
+    the report module turns the dispatcher's 'passed' record
+    for CHECK into the truth -- skipped, with this reason.
+    No file named = no-op; failures are swallowed."""
+    path = os.environ.get("REPOKIT_REPORT_SKIPS")
+    if not path:
+        return
+    try:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"{check}\t{reason}\n")
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":

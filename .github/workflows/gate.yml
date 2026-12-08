@@ -24,7 +24,7 @@ on:
         # gate code (this sat at v0.1.0 through three releases —
         # v0.4.2, reviewer round 2 item 4). Callers should pin
         # explicitly; bump this default with each release.
-        default: "v0.4.9"
+        default: "v0.5.0"
 
 permissions:
   contents: read
@@ -135,6 +135,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           EVENT_BEFORE: ${{ github.event.before }}
+          # The PR description feeds the ns-24 report's
+          # bare-minimum-record header slots (Intent /
+          # Acceptance criteria / Decisions) -- via env, like
+          # every other event value in this step, never inline
+          # expansion. Empty for push events.
+          REPOKIT_PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             RANGE="origin/${BASE_REF}..HEAD"

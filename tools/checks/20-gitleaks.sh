@@ -67,6 +67,13 @@ if ! command -v gitleaks >/dev/null 2>&1; then
   if [ "${REPOKIT_ALLOW_COVERAGE_GAPS:-}" = "1" ]; then
     echo "gitleaks not installed — secret scan SKIPPED, accepted" \
          "for this push via REPOKIT_ALLOW_COVERAGE_GAPS."
+    # The ns-25 stamp must still record the skip (the check
+    # exits 0, but it did not run): a note in the
+    # dispatcher-owned skips file (report plumbing only).
+    if [ -n "${REPOKIT_REPORT_SKIPS:-}" ]; then
+      printf 'gitleaks\tgitleaks is not installed — coverage gap accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS\n' \
+        >> "$REPOKIT_REPORT_SKIPS" || true
+    fi
     exit 0
   fi
   # Probe by OPENING the device in a subshell: [ -r /dev/tty ]
@@ -76,7 +83,8 @@ if ! command -v gitleaks >/dev/null 2>&1; then
   HERE=$(dirname "$0")
   if python3 "$HERE/../coverage_gap.py" \
       "gitleaks is not installed — the secret scan cannot run." \
-      "Next steps: install gitleaks >= 8.30.1 (e.g. brew install gitleaks), or if it is installed, put its directory on PATH. To skip this check permanently for THIS repo: repo-kit checks --off gitleaks. To proceed despite the gap for one push: REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …"; then
+      "Next steps: install gitleaks >= 8.30.1 (e.g. brew install gitleaks), or if it is installed, put its directory on PATH. To skip this check permanently for THIS repo: repo-kit checks --off gitleaks. To proceed despite the gap for one push: REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …" \
+      "gitleaks"; then
     exit 0
   fi
   exit 1

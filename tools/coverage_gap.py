@@ -36,13 +36,24 @@ line (round 6 item 6).
 
 Used two ways: ci_checks imports coverage_gap_ok; the
 shell checks execute this file with (summary, remedy) as
-argv — exit 0 proceeds, exit 1 stops.
+argv — exit 0 proceeds, exit 1 stops. Either way an
+optional check name may ride along: when a gap is ACCEPTED
+and the caller named its check, the acceptance is recorded
+as that check's skip note for the ns-25 verification stamp
+(gate_common.report_skip) — the wrapper exits 0, but the
+stamp must still say the check did not run, and why.
 """
 
 import hashlib
 import os
 import select
 import sys
+
+try:
+    from gate_common import report_skip
+except ImportError:  # a copied-out helper still decides gaps
+    def report_skip(check, reason):
+        pass
 
 TIMEOUT_SECONDS = 60
 
@@ -105,21 +116,32 @@ def _memo_save(key, answer):
         pass
 
 
-def coverage_gap_ok(summary, remedy):
-    """True when the run may proceed despite the gap."""
+def coverage_gap_ok(summary, remedy, check=None):
+    """True when the run may proceed despite the gap. When
+    the caller names its CHECK, an acceptance is recorded as
+    that check's skip note for the ns-25 stamp (the check
+    exits 0 without running; the stamp says so)."""
     summary = _clean(summary)
     remedy = _clean(remedy)
+
+    def accepted():
+        if check:
+            report_skip(
+                check, f"{summary} (coverage gap accepted "
+                       "for this push)")
+        return True
+
     if os.environ.get("REPOKIT_ALLOW_COVERAGE_GAPS") == "1":
         print("coverage gap accepted for this push via "
               f"REPOKIT_ALLOW_COVERAGE_GAPS: {summary}")
-        return True
+        return accepted()
     key = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:16]
     memo = _memo(key)
     if memo is not None:
         print(f"coverage gap already answered this push "
               f"({'proceeding' if memo else 'stopping'}): "
               f"{summary}")
-        return memo
+        return accepted() if memo else False
     tty = _tty()
     if tty is None:
         print("::error::Pre-public gate: coverage gap with "
@@ -189,14 +211,16 @@ def coverage_gap_ok(summary, remedy):
     if answer:
         print("coverage gap confirmed by the user for this "
               "push — proceeding.")
-    else:
-        print("push stopped — the coverage gap was not "
-              f"confirmed. {remedy}")
-    return answer
+        return accepted()
+    print("push stopped — the coverage gap was not "
+          f"confirmed. {remedy}")
+    return False
 
 
 if __name__ == "__main__":
     _summary = (sys.argv[1] if len(sys.argv) > 1
                 else "a check cannot run")
     _remedy = sys.argv[2] if len(sys.argv) > 2 else ""
-    sys.exit(0 if coverage_gap_ok(_summary, _remedy) else 1)
+    _check = sys.argv[3] if len(sys.argv) > 3 else None
+    sys.exit(0 if coverage_gap_ok(_summary, _remedy, _check)
+             else 1)

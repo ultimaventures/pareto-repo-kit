@@ -1,0 +1,18 @@
+# osv-scanner supervisor config — the config the dependency-
+# vulnerability check (tools/checks/60-osv-scanner.sh) runs
+# under in AGENT mode: the check passes --config naming THIS
+# file, which replaces the scanned repo's own osv-scanner.toml
+# files (verified on the pinned osv-scanner 2.7.1: a repo
+# config that ignores a vulnerability does not suppress it
+# under an explicit --config).
+#
+# Suppressions live HERE, maintained by the supervisor, never
+# by the scanned repo's say-so. To suppress a finding, add one
+# block per vulnerability id:
+#
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-yyyy-zzzz"
+#   reason = "why this does not apply here"
+#
+# In personal mode this file is not used: the repo's own
+# osv-scanner.toml files apply, as its author's to use.

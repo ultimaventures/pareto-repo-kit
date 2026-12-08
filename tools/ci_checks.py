@@ -114,10 +114,11 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from coverage_gap import coverage_gap_ok  # noqa: E402
+import gate_report  # noqa: E402
 from render_dashboard import SUBJECT_RX, parse_plan  # noqa: E402
 from gate_common import (  # noqa: E402
     EMPTY_TREES, GitFailure, discover_pattern_files,
-    git, load_patterns, parse_enforced_env)
+    git, load_patterns, parse_enforced_env, report_item)
 from gate_common import (  # noqa: E402
     effective_range as _effective_range,
     range_commits as _range_commits,
@@ -1025,6 +1026,19 @@ def _run(argv=None):
         svc_token = os.environ.get("REPOKIT_PATTERNS_TOKEN", "")
     repo = os.path.abspath(args.repo)
     failures = 0
+    # The ns-24 report's account of THIS script's own tiers
+    # (ns-25: the stamp is assembled from the gate's own
+    # observations -- here, the records this run keeps of the
+    # pattern tier and the warnings tier; in CI this report is
+    # the format-checks step's section, in a dispatcher run
+    # the items also ride the dispatcher's items file).
+    pat_record = ("patterns", "passed", None)
+    report_items = []
+
+    def _emit(cls, text):
+        report_items.append({"check": "patterns",
+                             "class": cls, "text": text})
+        report_item("patterns", cls, args.range, text)
 
     scan_range = _effective_range(repo, args.range)
     # git log needs commit endpoints; with an empty-tree base the
@@ -1061,14 +1075,17 @@ def _run(argv=None):
     co_touched = codeowners_paths_touched(
         repo, [sha for sha, _s, _b in commits])
     if co_touched:
-        print("ci_checks: WARNING — this change edits "
-              + ", ".join(co_touched)
-              + ": code-owner review is evaluated against "
-              "the version on the base branch, so this pull "
-              "request still needs the current owner's "
-              "approval — check that no agent or bot account "
-              "is being added as an owner, and that no owner "
-              "is being removed.")
+        co_warning = (
+            "ci_checks: WARNING — this change edits "
+            + ", ".join(co_touched)
+            + ": code-owner review is evaluated against "
+            "the version on the base branch, so this pull "
+            "request still needs the current owner's "
+            "approval — check that no agent or bot account "
+            "is being added as an owner, and that no owner "
+            "is being removed.")
+        print(co_warning)
+        _emit("security", co_warning)
 
     # The chunk build serves the pattern route in effect. The
     # SERVICE route needs every commit's chunks at once (one
@@ -1136,6 +1153,10 @@ def _run(argv=None):
                 "error",
                 "pattern service unavailable — push blocked; push "
                 "from a Mac terminal or fix the service")
+        if status != "ok":
+            pat_record = ("patterns", "failed",
+                          "the pattern service did not pass "
+                          "the scan")
 
     # Owner override (local runs only — service mode answers to the
     # host, and CI checkouts carry no allowance file). A valid
@@ -1174,6 +1195,9 @@ def _run(argv=None):
             "broken pattern, so this check fails closed. Fix the "
             "line (counting every line, comments included) and "
             "re-run.")
+    if pat_errors:
+        pat_record = ("patterns", "failed",
+                      "a pattern list does not compile")
     # There is deliberately NO attribute guard here any more
     # (round 6 item 3; owner ruling 2026-11-18). v0.4.5–0.4.6
     # gated the push itself when a text file's diff was
@@ -1231,8 +1255,7 @@ def _run(argv=None):
                     if p["rx"].search(subject + "\n" + body):
                         failures += 1
                         matched.append(p)
-                        annotate(
-                            "error",
+                        msg = (
                             f"Pre-public gate: commit {sha[:12]} "
                             f"message matches blocked personal "
                             f"pattern {p['tier']} #{p['number']}. "
@@ -1240,6 +1263,8 @@ def _run(argv=None):
                             "become this project's public activity "
                             "feed. Rewrite the message and "
                             "re-push.")
+                        annotate("error", msg)
+                        _emit("failure", msg)
                 for p in active:
                     key = (p["tier"], p["number"], p["raw"])
                     if key in chunk_reported:
@@ -1262,8 +1287,7 @@ def _run(argv=None):
                             where = fname if lineno is None else \
                                 f"{fname} line {lineno}"
                             spot = f"{kind} line in {where}"
-                        annotate(
-                            "error",
+                        msg = (
                             f"Pre-public gate: commit {sha[:12]} "
                             "adds content matching blocked "
                             f"personal pattern {p['tier']} "
@@ -1273,7 +1297,11 @@ def _run(argv=None):
                             "unpublished, and later removing it "
                             "in the same branch does not help: "
                             "every commit is published.")
+                        annotate("error", msg)
+                        _emit("failure", msg)
         if failures > tier_before:
+            pat_record = ("patterns", "failed",
+                          "blocked personal pattern(s) matched")
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 print(
                     "ci_checks: FALSE POSITIVE? This run is CI "
@@ -1311,6 +1339,9 @@ def _run(argv=None):
             print("ci_checks: every loaded pattern was covered by "
                   "the owner override — pattern tier skipped for "
                   "this run")
+            pat_record = ("patterns", "skipped",
+                          "every loaded pattern was covered by "
+                          "the owner override")
         else:
             # No pattern source at all: no service in effect and no
             # usable list. In personal mode that is a notice; in
@@ -1321,6 +1352,10 @@ def _run(argv=None):
             # (v0.4.2, reviewer round 2 item 3; modes, v0.4.3).
             if agent or profile == "security":
                 failures += 1
+                pat_record = ("patterns", "failed",
+                              "no pattern source is available "
+                              "in agent mode / the security "
+                              "profile")
                 annotate(
                     "error",
                     "Pre-public gate: this install is in AGENT "
@@ -1358,13 +1393,17 @@ def _run(argv=None):
                 # below (secondary review of v0.4.9).
                 print("ci_checks: personal-pattern tier is "
                       "local-only by design — not run in CI")
+                pat_record = ("patterns", "skipped",
+                              "personal-pattern tier is "
+                              "local-only by design — not run "
+                              "in CI (v0.4.9, owner ruling D1)")
             else:
                 # Personal mode (round 6): a skipped tier is a
                 # coverage gap, and a printed notice ships it
                 # silently — so this asks on a terminal and
                 # fails closed without one (see
                 # coverage_gap.coverage_gap_ok).
-                if not coverage_gap_ok(
+                if coverage_gap_ok(
                         "no pattern list is available, so "
                         "the personal-pattern tier will not "
                         "run at all.",
@@ -1377,8 +1416,18 @@ def _run(argv=None):
                         "patterns. To proceed despite the gap "
                         "for one push: "
                         "REPOKIT_ALLOW_COVERAGE_GAPS=1 git "
-                        "push …"):
+                        "push …",
+                        check="patterns"):
+                    pat_record = ("patterns", "skipped",
+                                  "no pattern list available "
+                                  "— coverage gap accepted "
+                                  "for this push")
+                else:
                     failures += 1
+                    pat_record = ("patterns", "failed",
+                                  "no pattern list available "
+                                  "and the coverage gap was "
+                                  "not accepted")
 
     # Extraction-cap surfacing (v0.4.8, secondary review pass 2):
     # a binary whose extracted text hit the cap was scanned only
@@ -1390,6 +1439,9 @@ def _run(argv=None):
     # coverage-gap decision for the push.
     if capped:
         if agent:
+            pat_record = ("patterns", "failed",
+                          "binary content past the extraction "
+                          "cap was not scanned")
             for sha, path in capped:
                 failures += 1
                 annotate(
@@ -1413,6 +1465,10 @@ def _run(argv=None):
                 "proceed despite the gap for one push: "
                 "REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …"):
             failures += 1
+            pat_record = ("patterns", "failed",
+                          "binary content past the extraction "
+                          "cap was not scanned and the gap was "
+                          "not accepted")
 
     # Warnings tier — skipped ENTIRELY under the security profile
     # (see the module docstring): the pattern tier above is the
@@ -1454,9 +1510,54 @@ def _run(argv=None):
 
     if failures:
         print(f"ci_checks: {failures} hard failure(s)")
-        return 1
-    print("ci_checks: no hard failures")
-    return 0
+        rc = 1
+    else:
+        print("ci_checks: no hard failures")
+        rc = 0
+    # The ns-24 review report + ns-25 stamp for THIS script's
+    # own tiers, printed last (and appended to the step
+    # summary in CI -- the check-summary surface). Under the
+    # pre-push dispatcher the dispatcher's report owns the
+    # surface instead: this run's items already rode its
+    # items file (the dispatcher's signature is the
+    # REPOKIT_REPORT_ITEMS it created and named), and a
+    # second, narrower stamp in the same output would be
+    # noise next to the dispatcher's complete one. The report
+    # observes only: a failure to build it changes no verdict.
+    warnings_record = (
+        ("warnings", "passed", None) if profile != "security"
+        else ("warnings", "skipped",
+              "the security profile runs the pattern tier only"))
+    mode = "agent" if agent else (
+        "ci" if os.environ.get("GITHUB_ACTIONS") == "true"
+        else "personal")
+    if not os.environ.get("REPOKIT_REPORT_ITEMS"):
+        try:
+            report_text = gate_report.render_report(
+                repo, scan_range, [pat_record, warnings_record],
+                report_items, mode, profile,
+                gate_report.load_pins(_tooling_root()),
+                gate_report.parse_pr_slots(
+                    os.environ.get("REPOKIT_PR_BODY", "")),
+                "ci_checks, the reusable workflow's "
+                "format-checks step (the workflow's gitleaks "
+                "and workflow-lint steps report as their own "
+                "check runs)")
+            print(report_text)
+            summary_path = os.environ.get(
+                "GITHUB_STEP_SUMMARY")
+            if summary_path:
+                try:
+                    with open(summary_path, "a",
+                              encoding="utf-8") as fh:
+                        fh.write(report_text + "\n")
+                except OSError:
+                    pass
+        except Exception as exc:  # the report must never gate
+            print("ci_checks: the review report could not be "
+                  f"generated ({exc}) — the output above is "
+                  "the full record of this run.")
+    return rc
 
 if __name__ == "__main__":
     sys.exit(main())

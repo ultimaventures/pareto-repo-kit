@@ -7,7 +7,9 @@
 #
 # Usage: tests/run_tests.sh [SECTION ...]   (default: all sections)
 # Sections: patterns firstpush worktree override agent service
-#           packet setup units dashboard merges pins fixpass
+#           packet packetux setup units dashboard merges pins
+#           fixpass orchestration defaults osv duplication
+#           complexity report map coderabbit
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -24,6 +26,17 @@ if ! command -v gitleaks >/dev/null 2>&1; then
   printf '#!/bin/sh\nexit 0\n' > "$FAKEBIN/gitleaks"; chmod +x "$FAKEBIN/gitleaks"
 fi
 export PATH="$FAKEBIN:$PATH"
+# Item D (v0.5 preface): scrub ambient REPOKIT_* variables
+# before any case runs. A suite verdict must never depend
+# on the runner's environment — the ambient-env class that
+# failed the v0.4.9 PR's first CI run through GITHUB_ACTIONS
+# (fixed per-case there); this is the general form for the
+# kit's own variables. Cases that exercise a REPOKIT_*
+# variable set it explicitly for that run.
+for v in $(compgen -e); do
+  case "$v" in REPOKIT_*) unset "$v" ;; esac
+done
+unset v
 HAVE_SHELLCHECK=0; command -v shellcheck >/dev/null 2>&1 && HAVE_SHELLCHECK=1
 
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
@@ -474,6 +487,13 @@ print("CITED" if "ns-99" in cited else "NOT_CITED")
 PYEOF
 )
   if [ "$res" = "CITED" ]; then ok "dashboard: citation survives past 500 commits"; else bad "dashboard: citation survives past 500 commits"; fi
+  # Item M (v0.5 preface): the caller template must not
+  # paths-filter its push trigger — the dashboard renders
+  # the commit log itself (activity feed + step citations
+  # both derive from subjects), so the old filter silently
+  # froze the feed on any push that touched none of the
+  # listed files.
+  if grep -Eq "^[[:space:]]+paths:" "$SRC/templates/workflows/dashboard.yml"; then bad "preface: dashboard caller template has no paths filter (item M)"; else ok "preface: dashboard caller template has no paths filter (item M)"; fi
 }
 
 section_merges() {
@@ -497,6 +517,16 @@ section_merges() {
 section_pins() {
   python3 "$SRC/tools/check_pins.py" >"$OUT" 2>&1
   expect_rc 0 "pins: the tree's pins agree" $?
+  # Final newlines (v0.5 fix pass, primary review minor 6):
+  # ADR-008/009/010, the ADR template and tools/jscpd.json
+  # shipped without one. The guard the reviewer asked for, so
+  # the ADR-007-era newline fix cannot silently un-apply to
+  # future files: every ADR and tool config file is asserted.
+  local f bad_nl=""
+  for f in "$SRC"/adr/*.json "$SRC"/templates/adr/*.json "$SRC"/tools/*.json "$SRC"/tools/*.toml; do
+    [ -n "$(tail -c 1 "$f")" ] && bad_nl="$bad_nl $f"
+  done
+  [ -z "$bad_nl" ] && ok "pins: every ADR and tool config file ends with a newline" || bad "pins: every ADR and tool config file ends with a newline (missing:$bad_nl)"
   # Copy WITH dotfiles (v0.4.8 fix pass, item 4): the old case's
   # `cp -r "$SRC"/*` never copied .github/, so the copied
   # checker exited 1 on missing files regardless of the VERSION
@@ -768,7 +798,7 @@ missing = [n for n in sorted(names)
                              % _re.escape(n), rk_doc, _re.M)]
 check("fixpass: docstring documents every subcommand (Q2; "
       "registered: %s)" % ",".join(sorted(names)),
-      not missing and "twelve jobs" in rk_doc)
+      not missing and "thirteen jobs" in rk_doc)
 sys.exit(1 if fails else 0)
 PYEOF
   expect_rc 0 "fixpass: python units (items 18, 11, 8, nit A, Q2)" $?
@@ -1151,6 +1181,137 @@ PYEOF
   RK hooks "$WT" --tooling "$T3" >"$OUT" 2>&1
   local common; common=$(git -C "$WT" rev-parse --git-common-dir)
   if [ -f "$common/hooks/pre-push" ]; then ok "fixpass: worktree hooks land in the common dir (item 16)"; else bad "fixpass: worktree hooks land in the common dir (item 16)"; fi
+  # Item K (v0.5 preface): uninstall run from a LINKED
+  # worktree removes what install placed in the COMMON
+  # dir — _git_dir resolved --git-dir (the worktree's
+  # private dir) while install_hooks used --git-common-dir,
+  # so common-dir state silently survived uninstall. The
+  # override-state assertions are the environment-proof
+  # discriminators (the file lives outside hooks/, so no
+  # sandbox hook-dir renaming can hide it); the hook
+  # assertions are the real check wherever hooks dirs
+  # stay put (CI).
+  local RI5="$WORK/r-init5" WT5="$WORK/wt-init5"
+  git init -q -b main "$RI5"; git -C "$RI5" config user.email t@t; git -C "$RI5" config user.name t
+  echo x > "$RI5/a.txt"; git -C "$RI5" add -A; git -C "$RI5" commit -qm init
+  git -C "$RI5" worktree add -q "$WT5" >/dev/null 2>&1
+  RK init "$RI5" --tooling "$T3" >"$OUT" 2>&1
+  if [ -f "$RI5/.git/hooks/pre-push" ]; then ok "preface: init installed the hook the worktree uninstall must remove (item K)"; else bad "preface: init installed the hook the worktree uninstall must remove (item K)"; fi
+  # An override granted from the MAIN worktree lives in
+  # the common dir (planted here; content is irrelevant
+  # to uninstall, which only removes the file).
+  printf '{}' > "$RI5/.git/repokit-override.json"
+  RK uninstall "$WT5" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 0 "preface: uninstall from a linked worktree runs (item K)" $?
+  expect_grep "preface: uninstall from a worktree reports the override removal (item K)" "$OUT" "removed the stored owner-override state"
+  if [ -e "$RI5/.git/repokit-override.json" ]; then bad "preface: uninstall from a linked worktree removes the common-dir override state (item K)"; else ok "preface: uninstall from a linked worktree removes the common-dir override state (item K)"; fi
+  if [ -e "$RI5/.git/hooks/pre-push" ]; then bad "preface: uninstall from a linked worktree removes the common-dir hook (item K)"; else ok "preface: uninstall from a linked worktree removes the common-dir hook (item K)"; fi
+  # Item O (v0.5 preface): init's closing report must tell
+  # the truth about the hook — up to v0.4.9 it printed
+  # "done" even when hook installation was skipped or
+  # refused. Item P superseded the skipped half (a plain
+  # directory gets a git repo now — the cases just below);
+  # the refused half (a foreign pre-push hook) runs
+  # wherever the planted hook survives until init reads
+  # it: this sandbox's git shim renames hooks dirs on git
+  # calls, hiding the plant before init can refuse it, so
+  # a probe git call decides — skip there, run in CI.
+  # Item P (v0.5, owner-ruled 2026-12-07): init is the
+  # "start a project" command — run in a directory that is
+  # not inside any git repo, it creates the repo
+  # (announced, with the add-a-remote one-liner) instead
+  # of skipping the hook. --remote adds origin when the
+  # repo has none and never overwrites one. Plain
+  # file/exit-code assertions — they run everywhere.
+  local NR="$WORK/not-a-repo"
+  mkdir -p "$NR"
+  RK init "$NR" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 0 "preface: init on a plain directory succeeds (item P)" $?
+  expect_grep "preface: init announces the git repo it created (item P)" "$OUT" "created a git repository here"
+  if [ -d "$NR/.git" ]; then ok "preface: init on a plain directory leaves a git repo (item P)"; else bad "preface: init on a plain directory leaves a git repo (item P)"; fi
+  expect_grep "preface: a no-remote init prints the add-remote step (item P)" "$OUT" "git remote add origin"
+  expect_grep "preface: init on a plain directory claims done (item P)" "$OUT" "done. Next:"
+  # Re-running is safe and does not re-create the repo.
+  RK init "$NR" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 0 "preface: re-running init succeeds (item P)" $?
+  expect_no_grep "preface: re-running init does not re-create the repo (item P)" "$OUT" "created a git repository here"
+  # --remote: added when origin is absent (early enough
+  # that CODEOWNERS owner inference sees it), and a
+  # different --remote on re-run never overwrites it.
+  local NR2="$WORK/not-a-repo2"
+  mkdir -p "$NR2"
+  RK init "$NR2" --tooling "$T3" --remote https://github.com/someowner/somerepo.git >"$OUT" 2>&1
+  expect_rc 0 "preface: init --remote succeeds (item P)" $?
+  if [ "$(git -C "$NR2" remote get-url origin 2>/dev/null)" = "https://github.com/someowner/somerepo.git" ]; then ok "preface: init --remote adds origin (item P)"; else bad "preface: init --remote adds origin (item P)"; fi
+  expect_grep "preface: init --remote feeds CODEOWNERS owner inference (item P)" "$NR2/CODEOWNERS" "@someowner"
+  RK init "$NR2" --tooling "$T3" --remote https://github.com/other/other.git >"$OUT" 2>&1
+  expect_rc 0 "preface: init --remote re-run succeeds (item P)" $?
+  if [ "$(git -C "$NR2" remote get-url origin 2>/dev/null)" = "https://github.com/someowner/somerepo.git" ]; then ok "preface: init --remote never overwrites an existing origin (item P)"; else bad "preface: init --remote never overwrites an existing origin (item P)"; fi
+  expect_grep "preface: init --remote reports the existing origin (item P)" "$OUT" "already points at"
+  # A pre-made repo with no remote gets the add-remote
+  # line in the CLOSING next-steps (the git-init
+  # announcement cannot fire there, so the grep can only
+  # be matching the closing).
+  local RI7="$WORK/r-init7"
+  git init -q -b main "$RI7"; git -C "$RI7" config user.email t@t; git -C "$RI7" config user.name t
+  RK init "$RI7" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 0 "preface: init in a remote-less repo succeeds (item P)" $?
+  expect_grep "preface: closing next-steps include the add-remote step (item P)" "$OUT" "git remote add origin"
+  local RI6="$WORK/r-init6"
+  git init -q -b main "$RI6"; git -C "$RI6" config user.email t@t; git -C "$RI6" config user.name t
+  printf '#!/bin/sh\necho foreign\n' > "$RI6/.git/hooks/pre-push"; chmod +x "$RI6/.git/hooks/pre-push"
+  git -C "$RI6" rev-parse --git-common-dir >/dev/null 2>&1
+  if grep -q "foreign" "$RI6/.git/hooks/pre-push" 2>/dev/null; then
+    RK init "$RI6" --tooling "$T3" >"$OUT" 2>&1; local qrc=$?
+    expect_grep "preface: init with a foreign hook reports the refusal (item O)" "$OUT" "REFUSED"
+    expect_grep "preface: init with a foreign hook closes truthfully (item O)" "$OUT" "NOT done: the pre-push gate hook was NOT installed"
+    expect_no_grep "preface: init with a foreign hook does not claim done (item O)" "$OUT" "done. Next:"
+    expect_grep "preface: init leaves the foreign hook in place (item O)" "$RI6/.git/hooks/pre-push" "foreign"
+    # Item Q (v0.5, owner-ruled 2026-12-07): the refusal is
+    # also an EXIT — non-zero, with the remedy spelled out
+    # (what the foreign hook is, that it will not be
+    # overwritten, move it aside and re-run).
+    expect_rc 1 "preface: init with a foreign hook exits non-zero (item Q)" $qrc
+    expect_grep "preface: refusal closing says the hook will not be overwritten (item Q)" "$OUT" "will not overwrite it"
+    expect_grep "preface: refusal closing gives the move-aside remedy (item Q)" "$OUT" "move the existing hook aside"
+    expect_grep "preface: refusal closing says re-running is safe (item Q)" "$OUT" "re-running is safe"
+  else
+    skip "preface: foreign-hook refusal cases (items O/Q) — the sandbox hid the planted hook"
+  fi
+  # Item Q, skipped half: with item P, "skipped" is
+  # reachable only when `git init` itself cannot make a
+  # repo. A bogus .git FILE does exactly that (rev-parse
+  # and git init both refuse it) while leaving the
+  # directory writable for the seeding — so this runs
+  # everywhere, no probe needed.
+  local BG="$WORK/bogus-git"
+  mkdir -p "$BG"; printf 'not a gitfile\n' > "$BG/.git"
+  RK init "$BG" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 1 "preface: init exits non-zero when git init cannot make a repo (item Q)" $?
+  expect_grep "preface: init reports the skipped hook when git init fails (item Q)" "$OUT" "NOT done: the pre-push gate hook was skipped"
+  expect_no_grep "preface: init does not claim done when git init fails (item Q)" "$OUT" "done. Next:"
+  # Item R (v0.5, owner-ruled 2026-12-07): uninstall
+  # sweeps the override allowance from EVERY worktree's
+  # git dir. A grant made from a linked worktree lives in
+  # its private dir (.git/worktrees/<name>/) — item K's
+  # common-dir removal cannot see it, so uninstall left
+  # repo-kit state behind exactly where a user who went
+  # looking would find it. Plain file assertions — they
+  # run everywhere.
+  local RI8="$WORK/r-init8" WT8="$WORK/wt-init8"
+  git init -q -b main "$RI8"; git -C "$RI8" config user.email t@t; git -C "$RI8" config user.name t
+  echo x > "$RI8/a.txt"; git -C "$RI8" add -A; git -C "$RI8" commit -qm init
+  git -C "$RI8" worktree add -q "$WT8" >/dev/null 2>&1
+  local wtgit; wtgit=$(git -C "$WT8" rev-parse --git-dir)
+  printf '{}' > "$RI8/.git/repokit-override.json"
+  printf '{}' > "$wtgit/repokit-override.json"
+  printf 'mine\n' > "$wtgit/a-user-file.txt"
+  RK uninstall "$RI8" --tooling "$T3" >"$OUT" 2>&1
+  expect_rc 0 "preface: uninstall runs with a linked worktree present (item R)" $?
+  if [ -e "$RI8/.git/repokit-override.json" ]; then bad "preface: uninstall removes the main-worktree allowance (item R)"; else ok "preface: uninstall removes the main-worktree allowance (item R)"; fi
+  if [ -e "$wtgit/repokit-override.json" ]; then bad "preface: uninstall sweeps the linked worktree's allowance (item R)"; else ok "preface: uninstall sweeps the linked worktree's allowance (item R)"; fi
+  expect_grep "preface: uninstall reports the worktree allowance removal (item R)" "$OUT" "linked worktree"
+  if [ -f "$wtgit/a-user-file.txt" ]; then ok "preface: uninstall leaves other files in the worktree git dir alone (item R)"; else bad "preface: uninstall leaves other files in the worktree git dir alone (item R)"; fi
 
   # Item 14: recovery commands survive a broken gate_common.
   local T4="$WORK/t-fx4"
@@ -1190,13 +1351,2160 @@ PYEOF
   else
     ok "fixpass: stale summary phrases reconciled (item 12)"
   fi
-  # Item 13: ns-17 exists, unticked, carrying the review path.
-  expect_grep "fixpass: PLAN ns-17 is open and carries the review path (item 13)" "$SRC/PLAN.md" "^- \[ \] ns-17"
+  # Item 13: ns-17 exists, carrying the review path. While
+  # the round was in flight this asserted it unticked; since
+  # its closure (2026-12-06) it asserts the tick — the guard's
+  # purpose is that PLAN's state matches reality, either way.
+  expect_grep "fixpass: PLAN ns-17 is closed and carries the review path (item 13)" "$SRC/PLAN.md" "^- \[x\] ns-17"
+}
+
+section_orchestration() {
+  # The orchestration tier (ns-26a, v0.5 build item 1): the
+  # engine is exercised through its --declarations seam — the
+  # repo-side declaration format is the owner's pending
+  # decision (tools/repo_checks.py, discover_declarations) —
+  # and the wrapper path exercises the nothing-declared state
+  # every repo is in until that decision lands.
+  local R="$WORK/r-orch" T="$WORK/t-orch"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  echo x > "$R/f.txt"; git -C "$R" add -A; git -C "$R" commit -qm "feat: seed"
+  local ENG="$SRC/tools/repo_checks.py"
+
+  # All four declared, all passing: each runs and is reported.
+  printf '%s' '{"format-check":"true","lint":"true","build":"true","test":"true"}' > "$WORK/decl-all.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-all.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: all four declared and passing exits 0" $?
+  expect_grep "orchestration: format-check reported PASS" "$OUT" "format-check: PASS (exit 0)"
+  expect_grep "orchestration: lint reported PASS" "$OUT" "lint: PASS (exit 0)"
+  expect_grep "orchestration: build reported PASS" "$OUT" "build: PASS (exit 0)"
+  expect_grep "orchestration: test reported PASS" "$OUT" "test: PASS (exit 0)"
+  expect_grep "orchestration: all-passed summary" "$OUT" "every declared check passed"
+
+  # Some declared: the rest are reported NOT DECLARED — never
+  # passed, and the nothing-declared block does not fire.
+  printf '%s' '{"lint":"true","test":"true"}' > "$WORK/decl-some.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-some.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: some declared exits 0" $?
+  expect_grep "orchestration: undeclared format-check is not declared" "$OUT" "format-check: not declared"
+  expect_grep "orchestration: undeclared build is not declared" "$OUT" "build: not declared"
+  expect_no_grep "orchestration: some-declared is not the nothing-declared state" "$OUT" "NO repo-declared checks ran"
+
+  # A declared command that fails: FAIL with its exit status,
+  # a bounded tail of its output in the report, tier exits 1.
+  printf '%s' '{"test":"echo orchestration-boom; exit 3"}' > "$WORK/decl-fail.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-fail.json" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: a failing declared check fails the tier" $?
+  expect_grep "orchestration: failure reports the exit status" "$OUT" "test: FAIL (exit 3)"
+  expect_grep "orchestration: failure report carries the output tail" "$OUT" "orchestration-boom"
+
+  # Nothing declared — engine (discovery) and the dispatcher
+  # wrapper alike: the loud plain report, exit 0. Not a pass:
+  # the report says nothing was verified.
+  python3 "$ENG" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: nothing declared exits 0" $?
+  expect_grep "orchestration: nothing-declared is reported loudly" "$OUT" "NO repo-declared checks ran"
+  expect_grep "orchestration: nothing-declared says nothing was verified" "$OUT" "verified NOTHING"
+  expect_grep "orchestration: nothing-declared is not called a pass" "$OUT" "is not a pass"
+  ( cd "$R" && "$SRC/tools/checks/50-repo-checks.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "orchestration: wrapper with nothing declared exits 0" $?
+  expect_grep "orchestration: wrapper reports nothing declared" "$OUT" "NO repo-declared checks ran"
+
+  # Broken declarations fail closed — a malformed file or an
+  # unknown slot must never degrade into nothing-declared.
+  printf '%s' '{"test":' > "$WORK/decl-bad.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-bad.json" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: malformed declarations fail closed" $?
+  expect_grep "orchestration: malformed declarations say failing closed" "$OUT" "failing closed"
+  expect_no_grep "orchestration: malformed is not nothing-declared" "$OUT" "NO repo-declared checks ran"
+  printf '%s' '{"tests":"true"}' > "$WORK/decl-unknown.json"
+  python3 "$ENG" --repo "$R" --declarations "$WORK/decl-unknown.json" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: an unknown slot fails closed" $?
+  expect_grep "orchestration: unknown slot is named" "$OUT" "unknown slot"
+
+  # Agent mode: --declarations is ignored (ci_checks'
+  # --patterns precedent) — the marker lives in the TOOLING
+  # checkout the engine belongs to, so plant it in a fixture
+  # tooling copy and run that copy's engine.
+  new_tooling "$T"; touch "$T/hooks/enforced.marker"
+  python3 "$T/tools/repo_checks.py" --repo "$R" --declarations "$WORK/decl-all.json" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: agent mode exits 0 with nothing run" $?
+  expect_grep "orchestration: agent mode says the flag is ignored" "$OUT" "IGNORED in agent mode"
+  expect_grep "orchestration: agent mode runs nothing declared" "$OUT" "NO repo-declared checks ran"
+
+  # --- Discovery: the settled format (owner, 2026-12-07) ---
+  # repo-kit.toml at the repo root is the ONE source the gate
+  # reads at run time; no seam involved in any case below.
+  local R2="$WORK/r-orch2"
+  git init -q -b main "$R2"; git -C "$R2" config user.email t@t; git -C "$R2" config user.name t
+  echo x > "$R2/f.txt"; git -C "$R2" add -A; git -C "$R2" commit -qm "feat: seed"
+
+  # All four declared in repo-kit.toml: each one runs.
+  printf 'format-check = "true"\nlint = "true"\nbuild = "true"\ntest = "true"\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: discovery all four exits 0" $?
+  expect_grep "orchestration: discovery format-check PASS" "$OUT" "format-check: PASS (exit 0)"
+  expect_grep "orchestration: discovery lint PASS" "$OUT" "lint: PASS (exit 0)"
+  expect_grep "orchestration: discovery build PASS" "$OUT" "build: PASS (exit 0)"
+  expect_grep "orchestration: discovery test PASS" "$OUT" "test: PASS (exit 0)"
+  expect_grep "orchestration: discovery all-passed summary" "$OUT" "every declared check passed"
+  expect_no_grep "orchestration: discovery with no ecosystem files has no drift note" "$OUT" "note —"
+
+  # Partial config: the declared run, the rest are reported
+  # not declared, and the nothing-declared block stays off.
+  printf 'lint = "true"\ntest = "true"\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: discovery partial exits 0" $?
+  expect_grep "orchestration: discovery partial lint PASS" "$OUT" "lint: PASS (exit 0)"
+  expect_grep "orchestration: discovery partial format-check not declared" "$OUT" "format-check: not declared"
+  expect_grep "orchestration: discovery partial build not declared" "$OUT" "build: not declared"
+  expect_no_grep "orchestration: discovery partial is not nothing-declared" "$OUT" "NO repo-declared checks ran"
+
+  # Broken repo-kit.toml fails closed in all three shapes:
+  # unparseable, a non-string value, an unknown key.
+  printf 'test = \n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: unparseable repo-kit.toml fails closed" $?
+  expect_grep "orchestration: unparseable repo-kit.toml is named" "$OUT" "repo-kit.toml is not valid TOML"
+  expect_grep "orchestration: unparseable repo-kit.toml says failing closed" "$OUT" "failing closed"
+  expect_no_grep "orchestration: unparseable repo-kit.toml is not nothing-declared" "$OUT" "NO repo-declared checks ran"
+  printf 'test = 3\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: non-string value fails closed" $?
+  expect_grep "orchestration: non-string value is explained" "$OUT" "to no command"
+  printf 'tests = "true"\n' > "$R2/repo-kit.toml"
+  python3 "$ENG" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 1 "orchestration: unknown key fails closed" $?
+  expect_grep "orchestration: unknown key is named" "$OUT" "unknown key"
+
+  # Agent mode: discovery does not read repo-kit.toml at all
+  # (the marker is in the tooling checkout, so run a fixture
+  # tooling copy's engine against the fully-declared repo).
+  printf 'format-check = "true"\nlint = "true"\nbuild = "true"\ntest = "true"\n' > "$R2/repo-kit.toml"
+  local T2="$WORK/t-orch2"
+  new_tooling "$T2"; touch "$T2/hooks/enforced.marker"
+  python3 "$T2/tools/repo_checks.py" --repo "$R2" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: agent-mode discovery exits 0" $?
+  expect_grep "orchestration: agent-mode discovery runs nothing" "$OUT" "NO repo-declared checks ran"
+  expect_no_grep "orchestration: agent-mode discovery reports no PASS" "$OUT" "test: PASS"
+
+  # --- Drift notice (owner, 2026-12-07): detection only ---
+  local R3="$WORK/r-orch3"
+  git init -q -b main "$R3"; git -C "$R3" config user.email t@t; git -C "$R3" config user.name t
+  echo x > "$R3/f.txt"; git -C "$R3" add -A; git -C "$R3" commit -qm "feat: seed"
+
+  # package.json declares lint, the config does not: the slot
+  # did not run, and the notice names the slot, the source
+  # and the remedy — without affecting the exit code.
+  printf 'test = "true"\n' > "$R3/repo-kit.toml"
+  printf '%s' '{"scripts":{"lint":"eslint ."}}' > "$R3/package.json"
+  python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: drift notice does not affect the exit code" $?
+  expect_grep "orchestration: drift notice names slot and source" "$OUT" 'note — package.json declares a "lint" script'
+  expect_grep "orchestration: drift notice gives the remedy" "$OUT" "Run repo-kit setup to adopt it"
+
+  # No config at all: the nothing-declared block is the
+  # headline and the notice follows it.
+  rm "$R3/repo-kit.toml"
+  python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: drift with no config exits 0" $?
+  expect_grep "orchestration: drift with no config keeps the nothing-declared headline" "$OUT" "NO repo-declared checks ran"
+  expect_grep "orchestration: drift with no config still notices" "$OUT" 'note — package.json declares a "lint" script'
+
+  # The alias: a "format:check" script is the format-check
+  # slot for drift purposes, and the notice names the slot.
+  printf 'test = "true"\n' > "$R3/repo-kit.toml"
+  printf '%s' '{"scripts":{"format:check":"prettier --check ."}}' > "$R3/package.json"
+  python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_grep "orchestration: drift alias format:check names the format-check slot" "$OUT" 'note — package.json declares a "format-check" script'
+
+  # The config declares the slot — as a pointer at the
+  # ecosystem's own declaration — so there is no drift, and
+  # the pointer itself is what runs (a stub npm stands in).
+  mkdir -p "$R3/bin"; printf '#!/bin/sh\nexit 0\n' > "$R3/bin/npm"; chmod +x "$R3/bin/npm"
+  printf '%s' '{"scripts":{"lint":"eslint ."}}' > "$R3/package.json"
+  printf 'lint = "npm run lint"\ntest = "true"\n' > "$R3/repo-kit.toml"
+  PATH="$R3/bin:$PATH" python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: pointer declaration exits 0" $?
+  expect_grep "orchestration: pointer declaration runs the pointer" "$OUT" "lint: PASS (exit 0) — npm run lint"
+  expect_no_grep "orchestration: a declared slot draws no drift notice" "$OUT" "note —"
+
+  # Makefile drift: a lint target the config lacks.
+  printf 'test = "true"\n' > "$R3/repo-kit.toml"
+  rm "$R3/package.json"
+  printf 'lint:\n\ttrue\n' > "$R3/Makefile"
+  python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_grep "orchestration: drift notice names the Makefile" "$OUT" 'note — the Makefile declares a "lint" target'
+
+  # An unparseable package.json is simply not a source: the
+  # run is unaffected and no notice fires.
+  rm "$R3/Makefile"
+  printf '{oops' > "$R3/package.json"
+  python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_rc 0 "orchestration: unparseable package.json does not break the run" $?
+  expect_grep "orchestration: unparseable package.json still runs the declared" "$OUT" "test: PASS (exit 0)"
+  expect_no_grep "orchestration: unparseable package.json draws no notice" "$OUT" "note —"
+}
+
+section_defaults() {
+  # The defaults offer (ns-29 re-scope, owner 2026-12-07):
+  # setup installs a language's standard set (filled config,
+  # repo-kit.toml declarations, example tests) additively,
+  # adopts existing ecosystem declarations as pointers, and
+  # the pre-push prompt flow (tools/repo_adopt.py) offers
+  # the same at push time. Agent mode (owner amendment,
+  # 2026-12-07): the tier executes nothing there but drift
+  # DETECTION runs, emitting owner-worded "surface to user:"
+  # lines. Cases that need a real terminal (the prompt
+  # itself) or a git config the sandbox's git shim cannot
+  # strip are CI-genuine and self-skip here, on probes.
+  local T="$WORK/t-def" R="$WORK/r-def"
+  new_tooling "$T"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  local ENG="$T/tools/repo_checks.py"
+
+  # The Python set into an empty repo: configs, pins,
+  # declarations, marker, example tests.
+  RK setup "$R" --tooling "$T" --lang python >"$OUT" 2>&1
+  expect_rc 0 "defaults: python set installs" $?
+  expect_grep "defaults: closing names what was written" "$OUT" "Defaults setup complete"
+  [ -f "$R/pyproject.toml" ] && ok "defaults: pyproject.toml written" || bad "defaults: pyproject.toml written"
+  expect_grep "defaults: requirements-dev pins ruff" "$R/requirements-dev.txt" "ruff==0.17.6"
+  expect_grep "defaults: requirements-dev pins pytest" "$R/requirements-dev.txt" "pytest==9.2.0"
+  expect_grep "defaults: requirements-dev pins pytest-cov" "$R/requirements-dev.txt" "pytest-cov==7.1.0"
+  [ -f "$R/tests/test_repokit_examples.py" ] && ok "defaults: example tests written" || bad "defaults: example tests written"
+  [ -f "$R/tests/TESTING.md" ] && ok "defaults: testing guidelines written" || bad "defaults: testing guidelines written"
+  expect_grep "defaults: repo-kit.toml declares the ruff format piece" "$R/repo-kit.toml" 'format-check = "python3 -m ruff format --check ."'
+  expect_grep "defaults: repo-kit.toml declares the pytest piece" "$R/repo-kit.toml" 'test = "python3 -m pytest --cov --cov-report=lcov:lcov.info"'
+  expect_grep "defaults: installed set recorded in the marker" "$R/repo-kit.toml" "# repo-kit-defaults: python"
+  expect_grep "defaults: closing gives the ecosystem install step" "$OUT" "python3 -m pip install -r requirements-dev.txt"
+
+  # The tier then runs the installed set green — where the
+  # pinned tools are importable by this python3 (a dev
+  # machine; CI without them skips, like shellcheck's).
+  if python3 -m pytest --version >/dev/null 2>&1 && python3 -m ruff --version >/dev/null 2>&1 && python3 -c "import pytest_cov" >/dev/null 2>&1; then
+    python3 "$ENG" --repo "$R" >"$OUT" 2>&1
+    expect_rc 0 "defaults: tier runs the installed python set green" $?
+    expect_grep "defaults: tier reports format-check PASS" "$OUT" "format-check: PASS (exit 0)"
+    expect_grep "defaults: tier reports lint PASS" "$OUT" "lint: PASS (exit 0)"
+    expect_grep "defaults: tier reports test PASS" "$OUT" "test: PASS (exit 0)"
+    [ -f "$R/lcov.info" ] && ok "defaults: the tier's test run leaves lcov.info at the root" || bad "defaults: the tier's test run leaves lcov.info at the root"
+  else
+    skip "defaults: tier runs the installed python set green — pytest/ruff/pytest-cov not importable by this python3"
+  fi
+
+  # Additive re-run: nothing already installed changes;
+  # adding a language adds only its set.
+  cp "$R/repo-kit.toml" "$WORK/toml.before"; cp "$R/pyproject.toml" "$WORK/pyproject.before"
+  RK setup "$R" --tooling "$T" --lang python >"$OUT" 2>&1
+  expect_rc 0 "defaults: re-run exits 0" $?
+  cmp -s "$WORK/toml.before" "$R/repo-kit.toml" && ok "defaults: re-run leaves repo-kit.toml byte-identical" || bad "defaults: re-run leaves repo-kit.toml byte-identical"
+  RK setup "$R" --tooling "$T" --lang go >"$OUT" 2>&1
+  expect_rc 0 "defaults: adding go exits 0" $?
+  expect_grep "defaults: go piece composed into format-check" "$R/repo-kit.toml" 'gofmt -l'
+  expect_grep "defaults: python piece survives adding go" "$R/repo-kit.toml" 'test = "python3 -m pytest --cov --cov-report=lcov:lcov.info && go test -covermode=count -coverprofile=coverage.out ./..."'
+  expect_grep "defaults: marker now lists both sets" "$R/repo-kit.toml" "# repo-kit-defaults: python go"
+  cmp -s "$WORK/pyproject.before" "$R/pyproject.toml" && ok "defaults: adding go leaves pyproject.toml untouched" || bad "defaults: adding go leaves pyproject.toml untouched"
+  [ -f "$R/repokit_examples/repokit_examples_test.go" ] && ok "defaults: go example tests written" || bad "defaults: go example tests written"
+
+  # Skip paths write nothing.
+  local R2="$WORK/r-def2"
+  git init -q -b main "$R2"; git -C "$R2" config user.email t@t; git -C "$R2" config user.name t
+  RK setup "$R2" --tooling "$T" --no-defaults >"$OUT" 2>&1
+  expect_rc 0 "defaults: --no-defaults exits 0" $?
+  [ ! -e "$R2/repo-kit.toml" ] && ok "defaults: --no-defaults writes nothing" || bad "defaults: --no-defaults writes nothing"
+  printf 'none\n' | RK setup "$R2" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "defaults: interactive 'none' exits 0" $?
+  [ ! -e "$R2/repo-kit.toml" ] && ok "defaults: interactive 'none' writes nothing" || bad "defaults: interactive 'none' writes nothing"
+  RK setup "$R2" --tooling "$T" </dev/null >"$OUT" 2>&1
+  expect_rc 1 "defaults: interactive setup with closed input aborts non-zero" $?
+  [ ! -e "$R2/repo-kit.toml" ] && ok "defaults: aborted setup writes nothing" || bad "defaults: aborted setup writes nothing"
+
+  # Abort AFTER an answered decline (v0.5 fix pass,
+  # primary review minor 5): a decline is recorded the
+  # moment it is answered, so an EOF abort at the NEXT
+  # question must not claim "NOTHING was written" — it
+  # says the decline WAS recorded and nothing else was.
+  # The persistence read-back is probed like the decline
+  # round-trip below (the sandbox git shim strips
+  # repokit.* keys on read; CI-genuine there).
+  local R6="$WORK/r-def6"
+  git init -q -b main "$R6"; git -C "$R6" config user.email t@t; git -C "$R6" config user.name t
+  printf '{\n  "name": "x",\n  "scripts": {"lint": "true"}\n}\n' > "$R6/package.json"
+  printf 'n\n' | RK setup "$R6" --tooling "$T" >"$OUT" 2>&1
+  local arc6=$?
+  if [ "$arc6" -eq 2 ]; then ok "defaults: abort after a decline exits 2"; else bad "defaults: abort after a decline exits 2 (rc=$arc6)"; fi
+  expect_grep "defaults: abort after a decline says the decline WAS recorded" "$OUT" "WAS recorded"
+  expect_no_grep "defaults: abort after a decline does not claim NOTHING was written" "$OUT" "NOTHING was written"
+  [ ! -e "$R6/repo-kit.toml" ] && ok "defaults: abort after a decline writes no files" || bad "defaults: abort after a decline writes no files"
+  python3 - "$T" "$R6" >"$OUT" 2>&1 <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import defaults_offer as d
+assert "decl:lint" in d.read_declines(sys.argv[2]), "decline lost"
+print("decline persisted")
+PYEOF
+  if [ $? -eq 0 ]; then
+    expect_grep "defaults: the decline persisted through the abort" "$OUT" "decline persisted"
+  else
+    skip "defaults: the decline persisted through the abort — repokit.* config unreadable in this environment"
+  fi
+
+  # Adoption: package.json scripts become pointers; the
+  # manifest itself is untouched; the tier then runs them
+  # with no drift notice left to print.
+  local R3="$WORK/r-def3"
+  git init -q -b main "$R3"; git -C "$R3" config user.email t@t; git -C "$R3" config user.name t
+  printf '{\n  "name": "x",\n  "scripts": {"lint": "true", "format:check": "true"}\n}\n' > "$R3/package.json"
+  cp "$R3/package.json" "$WORK/pkg.before"
+  RK setup "$R3" --tooling "$T" --adopt >"$OUT" 2>&1
+  expect_rc 0 "defaults: adoption exits 0" $?
+  expect_grep "defaults: lint adopted as a pointer" "$R3/repo-kit.toml" 'lint = "npm run lint"'
+  expect_grep "defaults: format:check adopted under its slot name" "$R3/repo-kit.toml" 'format-check = "npm run format:check"'
+  cmp -s "$WORK/pkg.before" "$R3/package.json" && ok "defaults: adoption leaves package.json untouched" || bad "defaults: adoption leaves package.json untouched"
+  mkdir -p "$R3/bin"; printf '#!/bin/sh\nexit 0\n' > "$R3/bin/npm"; chmod +x "$R3/bin/npm"
+  PATH="$R3/bin:$PATH" python3 "$ENG" --repo "$R3" >"$OUT" 2>&1
+  expect_rc 0 "defaults: tier runs the adopted pointers green" $?
+  expect_grep "defaults: adopted lint runs" "$OUT" "lint: PASS (exit 0) — npm run lint"
+  expect_no_grep "defaults: adopted slots draw no drift notice" "$OUT" "note —"
+
+  # repo_adopt without a terminal: notice only, never a
+  # hang, nothing written; no drift — silence; agent mode —
+  # silence even with drift.
+  local R4="$WORK/r-def4"
+  git init -q -b main "$R4"; git -C "$R4" config user.email t@t; git -C "$R4" config user.name t
+  echo 'module example.com/x' > "$R4/go.mod"
+  setsid python3 "$T/tools/repo_adopt.py" --repo "$R4" </dev/null >"$OUT" 2>&1
+  expect_rc 0 "defaults: adopt step without a terminal exits 0" $?
+  expect_grep "defaults: adopt step notices the uninstalled language" "$OUT" "note — this repo has Go files"
+  [ ! -e "$R4/repo-kit.toml" ] && ok "defaults: adopt step without a terminal writes nothing" || bad "defaults: adopt step without a terminal writes nothing"
+  local R5="$WORK/r-def5"
+  git init -q -b main "$R5"; git -C "$R5" config user.email t@t; git -C "$R5" config user.name t
+  setsid python3 "$T/tools/repo_adopt.py" --repo "$R5" </dev/null >"$OUT" 2>&1
+  expect_rc 0 "defaults: adopt step with no drift exits 0" $?
+  expect_no_grep "defaults: adopt step with no drift is silent" "$OUT" "note —"
+  touch "$T/hooks/enforced.marker"
+  setsid python3 "$T/tools/repo_adopt.py" --repo "$R4" </dev/null >"$OUT" 2>&1
+  expect_rc 0 "defaults: adopt step in agent mode exits 0" $?
+  expect_no_grep "defaults: adopt step in agent mode is silent" "$OUT" "note —"
+
+  # Agent mode (owner amendment, 2026-12-07): the tier runs
+  # NO repo-declared command (test = "false" would fail if
+  # it ran) but drift DETECTION emits owner-worded surface
+  # lines; a slot the config declares is not drift; no
+  # drift — no lines.
+  local RA="$WORK/r-defa"
+  git init -q -b main "$RA"; git -C "$RA" config user.email t@t; git -C "$RA" config user.name t
+  printf 'test = "false"\n' > "$RA/repo-kit.toml"
+  printf '{\n  "scripts": {"lint": "true", "test": "true"}\n}\n' > "$RA/package.json"
+  python3 "$ENG" --repo "$RA" >"$OUT" 2>&1
+  expect_rc 0 "defaults: agent-mode tier exits 0 (declared commands did not run)" $?
+  expect_no_grep "defaults: agent mode runs no declared command" "$OUT" "test: FAIL"
+  expect_grep "defaults: agent mode surfaces declaration drift to the owner" "$OUT" 'surface to user: package.json declares a "lint" script'
+  expect_grep "defaults: agent-mode surface line names the owner's remedy" "$OUT" "The owner can run \`repo-kit setup .\`"
+  expect_no_grep "defaults: a declared slot is not agent-mode drift" "$OUT" 'surface to user: package.json declares a "test" script'
+  expect_grep "defaults: agent mode surfaces the uninstalled language" "$OUT" "surface to user: this repo has JavaScript/TypeScript files"
+  local RB="$WORK/r-defb"
+  git init -q -b main "$RB"; git -C "$RB" config user.email t@t; git -C "$RB" config user.name t
+  python3 "$ENG" --repo "$RB" >"$OUT" 2>&1
+  expect_rc 0 "defaults: agent-mode tier with no drift exits 0" $?
+  expect_no_grep "defaults: agent mode with no drift surfaces nothing" "$OUT" "surface to user"
+  rm -f "$T/hooks/enforced.marker"
+
+  # Declines must round-trip through git config. The
+  # sandbox's git shim strips repokit.* keys on read (the
+  # same interference behind the hook-path failures), so
+  # probe first; where the value survives, the engine
+  # round-trip and the prompt-level cases are genuine.
+  git -C "$R4" config repokit.suite-probe "decl:lint" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$R4" config --get repokit.suite-probe 2>/dev/null || true)
+  if [ "$probe_back" = "decl:lint" ]; then
+    python3 -c "
+import sys; sys.path.insert(0, '$T/tools')
+import defaults_offer as d
+d.add_declines('$R4', ['decl:lint'])
+assert 'decl:lint' in d.read_declines('$R4'), 'decline lost'
+d.remove_declines('$R4', ['decl:lint'])
+assert 'decl:lint' not in d.read_declines('$R4'), 'decline stuck'
+print('round-trip ok')" >"$OUT" 2>&1
+    expect_rc 0 "defaults: declines round-trip through git config" $?
+    expect_grep "defaults: decline round-trip verified" "$OUT" "round-trip ok"
+  else
+    skip "defaults: decline cases — the sandbox git shim strips repokit.* config keys on read"
+  fi
+
+  # The prompt flow itself, through real pushes under a
+  # pty: CI-genuine. In this sandbox the shim hides planted
+  # hooks, so probe the way the preface cases do.
+  local RP="$WORK/r-defp"
+  new_repo "$RP" "$T"
+  git -C "$RP" rev-parse --git-common-dir >/dev/null 2>&1
+  if grep -q "repo-tooling" "$RP/.git/hooks/pre-push" 2>/dev/null && command -v npm >/dev/null 2>&1; then
+    printf '{\n  "name": "x",\n  "scripts": {"lint": "true"}\n}\n' > "$RP/package.json"
+    echo clean > "$RP/a.txt"; commit "$RP" init
+    push_pty "$RP" 'y
+'; local arc=$?
+    expect_rc 0 "defaults: push with an accepted adoption succeeds" $arc
+    expect_grep "defaults: accepted adoption is written at push time" "$RP/repo-kit.toml" 'lint = "npm run lint"'
+    expect_grep "defaults: accepted adoption re-runs the tier" "$OUT" "re-running the repo's declared checks"
+    expect_grep "defaults: adoption report says the toml is not part of the push" "$OUT" "not part of this push"
+    # Decline, then be left alone: the second push must not
+    # ask again.
+    local RQ="$WORK/r-defq"
+    new_repo "$RQ" "$T"
+    printf '{\n  "name": "x",\n  "scripts": {"lint": "true"}\n}\n' > "$RQ/package.json"
+    echo clean > "$RQ/a.txt"; commit "$RQ" init
+    push_pty "$RQ" 'n
+'; local drc=$?
+    expect_rc 0 "defaults: push with a declined adoption succeeds" $drc
+    expect_grep "defaults: the first push asked" "$OUT" "Add it now?"
+    [ ! -e "$RQ/repo-kit.toml" ] && ok "defaults: a declined adoption writes nothing" || bad "defaults: a declined adoption writes nothing"
+    echo more > "$RQ/b.txt"; commit "$RQ" second
+    push_pty "$RQ" ''; local drc2=$?
+    expect_rc 0 "defaults: the next push succeeds" $drc2
+    expect_no_grep "defaults: a declined item is not re-prompted" "$OUT" "Add it now?"
+    # An accepted adoption whose checks fail blocks the
+    # push — the re-run's verdict is the push's verdict.
+    local RR="$WORK/r-defr"
+    new_repo "$RR" "$T"
+    printf '{\n  "name": "x",\n  "scripts": {"lint": "false"}\n}\n' > "$RR/package.json"
+    echo clean > "$RR/a.txt"; commit "$RR" init
+    push_pty "$RR" 'y
+'; local frc=$?
+    expect_rc 1 "defaults: an accepted adoption with failing checks blocks the push" $frc
+    expect_grep "defaults: the blocking re-run says why" "$OUT" "newly added checks FAILED"
+  else
+    skip "defaults: push-prompt cases (accept / decline-sticks / failing re-run) — the sandbox hid the planted hook or npm is absent"
+  fi
+
+  # Coverage wiring (ns-29 amendment, 2026-12-07): every
+  # set's test command writes the report the complexity
+  # tier joins against. Fresh sets emit the coverage
+  # commands + pins; a pre-amendment set is upgraded
+  # additively, by exact-match provenance (the marker
+  # records the set; the segment/script is the offer's
+  # own legacy text); a user's own script or command
+  # variant is never rewritten.
+  local RJ="$WORK/r-defjs"
+  git init -q -b main "$RJ"; git -C "$RJ" config user.email t@t; git -C "$RJ" config user.name t
+  RK setup "$RJ" --tooling "$T" --lang javascript >"$OUT" 2>&1
+  expect_rc 0 "defaults: javascript set installs (coverage)" $?
+  expect_grep "defaults: js test script is the coverage form" "$RJ/package.json" 'vitest run --coverage --coverage.provider=v8 --coverage.reporter=json --coverage.reporter=lcov'
+  expect_grep "defaults: js pins vitest" "$RJ/package.json" '"vitest": "5.1.2"'
+  expect_grep "defaults: js pins the v8 coverage provider in lockstep" "$RJ/package.json" '"@vitest/coverage-v8": "5.1.2"'
+  expect_grep "defaults: js toml pointer unchanged by the amendment" "$RJ/repo-kit.toml" 'test = "npm test"'
+  local RG2="$WORK/r-defgo2"
+  git init -q -b main "$RG2"; git -C "$RG2" config user.email t@t; git -C "$RG2" config user.name t
+  RK setup "$RG2" --tooling "$T" --lang go >"$OUT" 2>&1
+  expect_rc 0 "defaults: go set installs (coverage)" $?
+  expect_grep "defaults: go test piece is the coverprofile form" "$RG2/repo-kit.toml" 'test = "go test -covermode=count -coverprofile=coverage.out ./..."'
+  local RRU="$WORK/r-defru"
+  git init -q -b main "$RRU"; git -C "$RRU" config user.email t@t; git -C "$RRU" config user.name t
+  RK setup "$RRU" --tooling "$T" --lang rust >"$OUT" 2>&1
+  expect_rc 0 "defaults: rust set installs (coverage)" $?
+  expect_grep "defaults: rust test piece is the llvm-cov form" "$RRU/repo-kit.toml" 'test = "cargo llvm-cov --lcov --output-path lcov.info"'
+  expect_grep "defaults: rust closing names the llvm-tools-preview component" "$OUT" "rustup component add llvm-tools-preview"
+  expect_grep "defaults: testing guidelines tell the coverage story" "$RJ/tests/TESTING.md" "## Coverage — a report, not a target"
+
+  # Pre-amendment Python: rewind the installed artifacts
+  # to their pre-coverage shape, re-run, and the set is
+  # upgraded in place — then idempotent.
+  local RU="$WORK/r-defup"
+  git init -q -b main "$RU"; git -C "$RU" config user.email t@t; git -C "$RU" config user.name t
+  RK setup "$RU" --tooling "$T" --lang python >/dev/null 2>&1
+  python3 - "$RU" <<'PYEOF'
+import re, sys
+root = sys.argv[1]
+path = root + "/repo-kit.toml"
+text = open(path).read()
+text = re.sub(r'^test = ".*"$', 'test = "python3 -m pytest"',
+              text, flags=re.M)
+open(path, "w").write(text)
+path = root + "/requirements-dev.txt"
+text = open(path).read()
+text = "".join(ln for ln in text.splitlines(keepends=True)
+               if not ln.startswith("pytest-cov"))
+open(path, "w").write(text)
+PYEOF
+  RK setup "$RU" --tooling "$T" --lang python >"$OUT" 2>&1
+  expect_rc 0 "defaults: pre-amendment python re-run exits 0" $?
+  expect_grep "defaults: pre-amendment python piece upgraded in place" "$RU/repo-kit.toml" 'test = "python3 -m pytest --cov --cov-report=lcov:lcov.info"'
+  expect_no_grep "defaults: the upgrade does not stack a second piece" "$RU/repo-kit.toml" '&&'
+  expect_grep "defaults: requirements-dev gains the pytest-cov pin" "$RU/requirements-dev.txt" "pytest-cov==7.1.0"
+  expect_grep "defaults: requirements-dev keeps the ruff pin" "$RU/requirements-dev.txt" "ruff==0.17.6"
+  cp "$RU/repo-kit.toml" "$WORK/up.toml"; cp "$RU/requirements-dev.txt" "$WORK/up.req"
+  RK setup "$RU" --tooling "$T" --lang python >"$OUT" 2>&1
+  cmp -s "$WORK/up.toml" "$RU/repo-kit.toml" && ok "defaults: upgraded python set is idempotent (toml)" || bad "defaults: upgraded python set is idempotent (toml)"
+  cmp -s "$WORK/up.req" "$RU/requirements-dev.txt" && ok "defaults: upgraded python set is idempotent (pins)" || bad "defaults: upgraded python set is idempotent (pins)"
+
+  # Pre-amendment Go / Rust: the same exact-segment swap.
+  local RGU="$WORK/r-defgup"
+  git init -q -b main "$RGU"; git -C "$RGU" config user.email t@t; git -C "$RGU" config user.name t
+  printf '# repo-kit-defaults: go\ntest = "go test ./..."\n' > "$RGU/repo-kit.toml"
+  RK setup "$RGU" --tooling "$T" --lang go >"$OUT" 2>&1
+  expect_rc 0 "defaults: pre-amendment go re-run exits 0" $?
+  expect_grep "defaults: pre-amendment go piece upgraded in place" "$RGU/repo-kit.toml" 'test = "go test -covermode=count -coverprofile=coverage.out ./..."'
+  expect_no_grep "defaults: go upgrade does not stack a second piece" "$RGU/repo-kit.toml" '&&'
+  local RRP="$WORK/r-defrup"
+  git init -q -b main "$RRP"; git -C "$RRP" config user.email t@t; git -C "$RRP" config user.name t
+  printf '# repo-kit-defaults: rust\ntest = "cargo test"\n' > "$RRP/repo-kit.toml"
+  RK setup "$RRP" --tooling "$T" --lang rust >"$OUT" 2>&1
+  expect_rc 0 "defaults: pre-amendment rust re-run exits 0" $?
+  expect_grep "defaults: pre-amendment rust piece upgraded in place" "$RRP/repo-kit.toml" 'test = "cargo llvm-cov --lcov --output-path lcov.info"'
+  expect_no_grep "defaults: rust upgrade does not stack a second piece" "$RRP/repo-kit.toml" '&&'
+
+  # Pre-amendment JavaScript: the offer's own legacy
+  # script is upgraded; the provider pin lands with it.
+  local RJU="$WORK/r-defjup"
+  git init -q -b main "$RJU"; git -C "$RJU" config user.email t@t; git -C "$RJU" config user.name t
+  printf '{\n  "name": "x",\n  "scripts": {"test": "vitest run"},\n  "devDependencies": {"vitest": "5.1.2"}\n}\n' > "$RJU/package.json"
+  printf '# repo-kit-defaults: javascript\ntest = "npm test"\n' > "$RJU/repo-kit.toml"
+  RK setup "$RJU" --tooling "$T" --lang javascript >"$OUT" 2>&1
+  expect_rc 0 "defaults: pre-amendment js re-run exits 0" $?
+  expect_grep "defaults: pre-amendment js script upgraded to the coverage form" "$RJU/package.json" 'vitest run --coverage --coverage.provider=v8'
+  expect_grep "defaults: js upgrade pins the coverage provider" "$RJU/package.json" '"@vitest/coverage-v8": "5.1.2"'
+
+  # User-authored, preserved: a custom JS test script is
+  # untouched, gains no coverage devDependency, and the
+  # closing note names the exact command to add by hand.
+  local RJX="$WORK/r-defjx"
+  git init -q -b main "$RJX"; git -C "$RJX" config user.email t@t; git -C "$RJX" config user.name t
+  printf '{\n  "name": "x",\n  "scripts": {"test": "node --test test/"}\n}\n' > "$RJX/package.json"
+  printf '# repo-kit-defaults: javascript\ntest = "npm test"\n' > "$RJX/repo-kit.toml"
+  RK setup "$RJX" --tooling "$T" --lang javascript >"$OUT" 2>&1
+  expect_rc 0 "defaults: user-script js re-run exits 0" $?
+  expect_grep "defaults: user js test script preserved verbatim" "$RJX/package.json" '"test": "node --test test/"'
+  expect_no_grep "defaults: a kept user script gains no coverage devDependency" "$RJX/package.json" '@vitest/coverage-v8'
+  expect_grep "defaults: closing note names the coverage command for a kept script" "$OUT" '--coverage.provider=v8'
+
+  # User-authored, preserved: a pytest invocation with
+  # the user's own flags is not the legacy piece — the
+  # upgrade leaves its segment byte-identical (the set's
+  # piece composes alongside, the standing additive
+  # rule), and a user's own pyproject.toml is kept.
+  local RPX="$WORK/r-defpx"
+  git init -q -b main "$RPX"; git -C "$RPX" config user.email t@t; git -C "$RPX" config user.name t
+  printf '# repo-kit-defaults: python\ntest = "python3 -m pytest -q"\n' > "$RPX/repo-kit.toml"
+  printf '# mine — hands off\n[project]\nname = "mine"\n' > "$RPX/pyproject.toml"
+  cp "$RPX/pyproject.toml" "$WORK/px.pyproject"
+  RK setup "$RPX" --tooling "$T" --lang python >"$OUT" 2>&1
+  expect_rc 0 "defaults: user-variant python re-run exits 0" $?
+  expect_grep "defaults: user-variant pytest segment survives verbatim" "$RPX/repo-kit.toml" 'python3 -m pytest -q && python3 -m pytest --cov'
+  cmp -s "$WORK/px.pyproject" "$RPX/pyproject.toml" && ok "defaults: user pyproject.toml kept byte-identical" || bad "defaults: user pyproject.toml kept byte-identical"
+  expect_grep "defaults: pins land beside a user pyproject" "$RPX/requirements-dev.txt" "pytest-cov==7.1.0"
+
+  # Python end-to-end: the declared test run generates
+  # lcov.info, and the complexity tier's join flips from
+  # NO COVERAGE DATA to the attention list. Probed: needs
+  # the real lizard binary and pytest-cov importable by
+  # this python3 (the environment installs, like the
+  # tier-green case above).
+  if command -v lizard >/dev/null 2>&1 && python3 -c "import pytest_cov" >/dev/null 2>&1; then
+    local RE="$WORK/r-defe2e"
+    git init -q -b main "$RE"; git -C "$RE" config user.email t@t; git -C "$RE" config user.name t
+    RK setup "$RE" --tooling "$T" --lang python >/dev/null 2>&1
+    python3 - "$RE" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+lines = ["def monster(x):", "    total = 0",
+         "    if x == 0:", "        total += 0"]
+for i in range(1, 18):
+    lines.append(f"    elif x == {i}:")
+    lines.append(f"        total += {i}")
+lines.append("    return total")
+open(os.path.join(root, "mod.py"), "w").write(
+    "\n".join(lines) + "\n")
+open(os.path.join(root, "tests", "test_mod.py"), "w").write(
+    "from mod import monster\n\n\n"
+    "def test_monster_zero():\n"
+    "    assert monster(0) == 0\n")
+PYEOF
+    git -C "$RE" add -A; git -C "$RE" commit -qm "feat: base"
+    sed -i 's/        total += 1$/        total += 101/' "$RE/mod.py"
+    git -C "$RE" add -A; git -C "$RE" commit -qm "feat: touch monster"
+    python3 "$SRC/tools/complexity_check.py" --repo "$RE" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_grep "defaults e2e: without a report the tier says NO COVERAGE DATA" "$OUT" "NO COVERAGE DATA"
+    (cd "$RE" && python3 -m pytest --cov --cov-report=lcov:lcov.info -q >/dev/null 2>&1)
+    [ -f "$RE/lcov.info" ] && ok "defaults e2e: the declared test command writes lcov.info" || bad "defaults e2e: the declared test command writes lcov.info"
+    python3 "$SRC/tools/complexity_check.py" --repo "$RE" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_grep "defaults e2e: the tier consumes the generated report" "$OUT" "coverage data: lcov.info (LCOV)"
+    expect_grep "defaults e2e: the monster lands on the attention list" "$OUT" "attention: mod.py"
+  else
+    skip "defaults e2e: python coverage end-to-end — lizard or pytest-cov unavailable to this python3"
+  fi
+}
+
+section_osv() {
+  # The OSV-Scanner tier (ns-26b, v0.5 build item 2): the
+  # lockfiles at the range tip, extracted from blobs and
+  # matched against the live OSV database by the pinned
+  # scanner. Findings fail the check. The positive cases
+  # need the real binary AND the live database: they run
+  # where a canary scan of the clean fixture succeeds and
+  # self-skip otherwise (the shellcheck pattern — the
+  # binary is an environment install, pinned in
+  # tools/dependencies.txt and installed by self-gate's
+  # tests job). The clean fixture is clean BY CONSTRUCTION
+  # — a first-party package name that has no OSV entries,
+  # like the private packages real lockfiles carry: any
+  # real package can gain an advisory tomorrow (lodash
+  # 4.17.21, the "fixed" release for years, has entries
+  # now), so a real-package clean fixture would rot with
+  # the database. The vulnerable fixture pins lodash
+  # 4.17.15 and asserts GHSA-p6mc-m468-83gw (CVE-2020-8203,
+  # recorded in 2020 — as settled as the live DB gets).
+  local T="$WORK/t-osv"
+  new_tooling "$T"
+  local ENG="$SRC/tools/osv_check.py"
+  local WRAP="$SRC/tools/checks/60-osv-scanner.sh"
+  local RC="$WORK/r-osv-clean" RV="$WORK/r-osv-vuln" \
+        RN="$WORK/r-osv-none" RI="$WORK/r-osv-ign" \
+        RR="$WORK/r-osv-req"
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  cat > "$RC/package-lock.json" <<'EOF'
+{
+  "name": "fixture",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {"name": "fixture", "version": "1.0.0", "dependencies": {"repokit-private-fixture": "1.0.0"}},
+    "node_modules/repokit-private-fixture": {"version": "1.0.0"}
+  }
+}
+EOF
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: clean lockfile fixture"
+  new_repo "$RV" "$T"
+  cat > "$RV/package-lock.json" <<'EOF'
+{
+  "name": "fixture",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {"name": "fixture", "version": "1.0.0", "dependencies": {"lodash": "4.17.15"}},
+    "node_modules/lodash": {"version": "4.17.15", "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.15.tgz", "integrity": "sha512-8xOcRHvCjnocdS5cpwXQXVzmmh5e5+saE2QGoeQmbKmRS6J3VQppPOIt0MnmE+TE4c8tby+2hfwHNcHJ59JeoU=="}
+  }
+}
+EOF
+  commit "$RV" "feat: vulnerable lockfile fixture"
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo hello > "$RN/a.txt"; git -C "$RN" add -A; git -C "$RN" commit -qm "feat: no lockfiles"
+  git init -q -b main "$RI"; git -C "$RI" config user.email t@t; git -C "$RI" config user.name t
+  cp "$RV/package-lock.json" "$RI/package-lock.json"
+  python3 - "$RI/osv-scanner.toml" <<'PYEOF'
+import sys
+ids = ["GHSA-29mw-wpgm-hmr9", "GHSA-35jh-r3h4-6jhm",
+       "GHSA-p6mc-m468-83gw", "GHSA-r5fr-rjxr-66jc",
+       "GHSA-xxjr-mmjv-4gpg"]
+with open(sys.argv[1], "w") as fh:
+    for i in ids:
+        fh.write(f'[[IgnoredVulns]]\nid = "{i}"\n'
+                 'reason = "suite fixture"\n')
+PYEOF
+  git -C "$RI" add -A; git -C "$RI" commit -qm "feat: vulnerable lockfile, repo-ignored"
+  git init -q -b main "$RR"; git -C "$RR" config user.email t@t; git -C "$RR" config user.name t
+  printf 'requests==2.19.1\n' > "$RR/requirements.txt"
+  git -C "$RR" add -A; git -C "$RR" commit -qm "feat: vulnerable requirements fixture"
+
+  # Applicability first (binary-independent): enumeration
+  # counts the tip's lockfiles, and a repo with none is a
+  # quiet pass through the wrapper even with no scanner
+  # anywhere on PATH.
+  python3 "$ENG" --repo "$RN" --range HEAD --list >"$OUT" 2>&1
+  expect_rc 0 "osv: listing a lockfile-free repo exits 0" $?
+  expect_grep "osv: a lockfile-free repo counts zero" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RV" --range HEAD --list >"$OUT" 2>&1
+  expect_grep "osv: the vulnerable repo counts one lockfile" "$OUT" "^1$"
+  ( cd "$RN" && "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "osv: wrapper passes quietly with no lockfiles" $?
+  expect_grep "osv: wrapper names the empty scan set" "$OUT" "no dependency lockfiles in range"
+
+  # Registration: the friendly name resolves, the listing
+  # shows the tier, a near-miss name is refused.
+  RK checks "$RV" >"$OUT" 2>&1
+  expect_rc 0 "osv: checks listing exits 0" $?
+  expect_grep "osv: checks listing shows the tier enabled" "$OUT" "osv-scanner: enabled"
+  RK checks "$RV" --off osv >"$OUT" 2>&1
+  expect_rc 1 "osv: a near-miss check name is refused" $?
+  expect_grep "osv: the refusal names the unknown check" "$OUT" "unknown check 'osv'"
+
+  # The live probe: the canary is the clean fixture's own
+  # scan. Binary absent, or a canary that does not come
+  # back clean (no route to the database from here), skips
+  # the positive cases — they are genuine where self-gate
+  # runs them, with the pinned binary installed.
+  local HAVE_OSV=0 OSV_LIVE=0
+  command -v osv-scanner >/dev/null 2>&1 && HAVE_OSV=1
+  if [ "$HAVE_OSV" -eq 1 ]; then
+    python3 "$ENG" --repo "$RC" --range HEAD >"$WORK/osv-canary.out" 2>&1 && OSV_LIVE=1
+  fi
+  if [ "$OSV_LIVE" -eq 1 ]; then
+    cp "$WORK/osv-canary.out" "$OUT"
+    expect_grep "osv: the clean fixture reports no known vulnerabilities" "$OUT" "no known vulnerabilities"
+    expect_grep "osv: the clean report counts the scanned lockfiles" "$OUT" "scanned 1 lockfile(s)"
+    python3 "$ENG" --repo "$RV" --range HEAD >"$OUT" 2>&1
+    expect_rc 1 "osv: a vulnerable lockfile fails the check" $?
+    expect_grep "osv: the finding names the package and version" "$OUT" "lodash 4.17.15 (npm) in package-lock.json"
+    expect_grep "osv: the finding carries its OSV id" "$OUT" "GHSA-p6mc-m468-83gw"
+    expect_grep "osv: the findings close with the failing summary" "$OUT" "this check fails"
+    python3 "$ENG" --repo "$RR" --range HEAD >"$OUT" 2>&1
+    expect_rc 1 "osv: a vulnerable requirements file fails the check" $?
+    expect_grep "osv: the requirements finding names the package" "$OUT" "requests 2.19.1 (PyPI) in requirements.txt"
+    expect_grep "osv: the requirements finding carries its OSV id" "$OUT" "PYSEC-2018-28"
+    ( cd "$RV" && "$WRAP" "HEAD" ) >"$OUT" 2>&1
+    expect_rc 1 "osv: the wrapper fails on the vulnerable fixture" $?
+    expect_grep "osv: the wrapper surfaces the finding" "$OUT" "GHSA-p6mc-m468-83gw"
+    # Personal mode honours the repo's own config (the
+    # ignores beside the lockfile); agent mode does not —
+    # the same fixture repo, the fixture tooling's engine
+    # with the marker planted, runs on the supervisor
+    # config and the findings return. The pair is the
+    # discrimination for the --config wiring.
+    python3 "$ENG" --repo "$RI" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "osv: personal mode honours the repo's ignores" $?
+    expect_grep "osv: the ignored fixture scans clean in personal mode" "$OUT" "no known vulnerabilities"
+    touch "$T/hooks/enforced.marker"
+    python3 "$T/tools/osv_check.py" --repo "$RI" --range HEAD >"$OUT" 2>&1
+    expect_rc 1 "osv: agent mode does not honour the repo's ignores" $?
+    expect_grep "osv: agent mode reports the suppressed finding" "$OUT" "GHSA-p6mc-m468-83gw"
+    rm -f "$T/hooks/enforced.marker"
+  else
+    skip "osv: live-database cases (clean / vulnerable / requirements / wrapper / personal-vs-agent config) — osv-scanner absent or the OSV database unreachable from here"
+  fi
+
+  # Missing binary (a PATH with no osv-scanner on it):
+  # with lockfiles present it is a coverage gap — failing
+  # closed with no terminal, accepted only by the explicit
+  # one-push opt-in — and NEVER a pass. With no lockfiles
+  # the applicability rule still wins: quiet pass.
+  local NOBIN="$WORK/osv-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RV" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "osv: missing binary with lockfiles fails closed (coverage gap)" $?
+  expect_grep "osv: the gap names the missing scanner" "$OUT" "osv-scanner is not installed"
+  expect_grep "osv: the gap says it is failing closed" "$OUT" "failing closed"
+  ( cd "$RV" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "osv: the one-push gap opt-in proceeds" $?
+  expect_grep "osv: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "osv: missing binary is silent when there is nothing to scan" $?
+  expect_grep "osv: the nothing-to-scan line still prints" "$OUT" "no dependency lockfiles in range"
+  expect_no_grep "osv: no gap is raised for an empty scan set" "$OUT" "coverage gap"
+  # Agent mode: a missing binary fails closed outright —
+  # the gap helper is never consulted.
+  ( cd "$RV" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/60-osv-scanner.sh" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "osv: agent mode with a missing binary fails closed" $?
+  expect_grep "osv: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "osv: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line. The
+  # round-trip rides on git config, which this sandbox's
+  # git shim strips for repokit.* keys — probe first (the
+  # defaults section's pattern); the hook half also needs
+  # the planted hook to survive, probed the same way.
+  git -C "$RV" config repokit.suite-probe "osv" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RV" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RV" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "osv" ] && grep -q "repo-tooling" "$RV/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RV" --off osv-scanner >"$OUT" 2>&1
+    expect_rc 0 "osv: --off exits 0" $?
+    RK checks "$RV" >"$OUT" 2>&1
+    expect_grep "osv: the listing shows the tier disabled" "$OUT" "osv-scanner: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RV" rev-parse HEAD)
+    ( cd "$RV" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RV-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "osv: a push with the tier disabled succeeds" $?
+    expect_grep "osv: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 60-osv-scanner.sh"
+    RK checks "$RV" --on osv-scanner >"$OUT" 2>&1
+    expect_rc 0 "osv: --on re-enables the tier" $?
+  else
+    skip "osv: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
+section_duplication() {
+  # The duplication tier (ns-29 v0.5 build item 3): jscpd
+  # over the code files at the range tip's tree, REPORT-FIRST
+  # — findings never fail the check in v0.5, however heavy;
+  # only the tier failing to RUN fails (a scanner that
+  # cannot complete, or a missing binary outside the
+  # coverage-gap decision). jscpd is fully offline, so the
+  # positive cases need only the real binary on PATH (an
+  # environment install, pinned in tools/dependencies.txt
+  # and installed by self-gate's tests job) and self-skip
+  # without it. The duplicated fixture is the same 17-line
+  # block in three files; the clean fixture is two files of
+  # unrelated logic, each comfortably over the tool's
+  # detection floor, sharing no 50-token run.
+  local T="$WORK/t-dup"
+  new_tooling "$T"
+  local ENG="$SRC/tools/duplication_check.py"
+  local WRAP="$SRC/tools/checks/70-duplication.sh"
+  local RD="$WORK/r-dup-heavy" RC="$WORK/r-dup-clean" \
+        RN="$WORK/r-dup-none" RI="$WORK/r-dup-ign"
+  new_repo "$RD" "$T"
+  python3 - "$RD" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+shared = "\n".join([
+    "def compute_invoice(items, tax_rate, discount):",
+    "    subtotal = 0",
+    "    for item in items:",
+    "        line = item.price * item.quantity",
+    "        subtotal += line",
+    "    taxed = subtotal * (1 + tax_rate)",
+    "    final = taxed - discount",
+    "    if final < 0:",
+    "        final = 0",
+    "    receipt = {",
+    "        'subtotal': subtotal,",
+    "        'taxed': taxed,",
+    "        'final': final,",
+    "    }",
+    "    return receipt",
+])
+open(os.path.join(root, "a.py"), "w").write(
+    shared + "\n\ndef only_a():\n    return 'a'\n")
+open(os.path.join(root, "b.py"), "w").write(
+    shared + "\n\ndef only_b():\n    return 'b'\n")
+os.makedirs(os.path.join(root, "sub"))
+open(os.path.join(root, "sub", "c.py"), "w").write(
+    shared + "\n\ndef only_c():\n    return 'c'\n")
+PYEOF
+  git -C "$RD" add -A; git -C "$RD" commit -qm "feat: duplicated fixture"
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  cat > "$RC/clean1.py" <<'EOF'
+def render_banner(title, width):
+    border = "=" * width
+    middle = title.center(width)
+    return "\n".join([border, middle, border])
+
+
+def slugify(text):
+    lowered = text.lower()
+    pieces = []
+    current = ""
+    for ch in lowered:
+        if ch.isalnum():
+            current += ch
+        elif current:
+            pieces.append(current)
+            current = ""
+    if current:
+        pieces.append(current)
+    return "-".join(pieces)
+
+
+def truncate(text, limit):
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+EOF
+  cat > "$RC/clean2.py" <<'EOF'
+DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def is_leap(year):
+    if year % 400 == 0:
+        return True
+    if year % 100 == 0:
+        return False
+    return year % 4 == 0
+
+
+def days_in(year, month):
+    if month == 2 and is_leap(year):
+        return 29
+    return DAYS_IN_MONTH[month - 1]
+
+
+def add_days(year, month, day, count):
+    remaining = count
+    while remaining > 0:
+        room = days_in(year, month) - day
+        if remaining <= room:
+            day += remaining
+            remaining = 0
+        else:
+            remaining -= room + 1
+            day = 1
+            month += 1
+            if month > 12:
+                month = 1
+                year += 1
+    return year, month, day
+EOF
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: clean fixture"
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo "# notes" > "$RN/README.md"; echo "plain text" > "$RN/notes.txt"
+  git -C "$RN" add -A; git -C "$RN" commit -qm "feat: no code files"
+  git init -q -b main "$RI"; git -C "$RI" config user.email t@t; git -C "$RI" config user.name t
+  cp "$RD/a.py" "$RD/b.py" "$RI/"
+  printf '{ "minLines": 100 }' > "$RI/.jscpd.json"
+  git -C "$RI" add -A; git -C "$RI" commit -qm "feat: duplicated, repo-configured away"
+
+  # Applicability first (binary-independent): enumeration
+  # counts the tip's code files, and a repo with none is a
+  # quiet pass through the wrapper even with no scanner
+  # anywhere on PATH.
+  python3 "$ENG" --repo "$RN" --range HEAD --list >"$OUT" 2>&1
+  expect_rc 0 "duplication: listing a code-free repo exits 0" $?
+  expect_grep "duplication: a code-free repo counts zero" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RD" --range HEAD --list >"$OUT" 2>&1
+  expect_grep "duplication: the duplicated repo counts three code files" "$OUT" "^3$"
+  ( cd "$RN" && "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "duplication: wrapper passes quietly with no code files" $?
+  expect_grep "duplication: wrapper names the empty scan set" "$OUT" "no code files in range"
+
+  # Registration: the friendly name resolves, the listing
+  # shows the tier, a near-miss name is refused.
+  RK checks "$RD" >"$OUT" 2>&1
+  expect_rc 0 "duplication: checks listing exits 0" $?
+  expect_grep "duplication: checks listing shows the tier enabled" "$OUT" "duplication: enabled"
+  RK checks "$RD" --off dup >"$OUT" 2>&1
+  expect_rc 1 "duplication: a near-miss check name is refused" $?
+  expect_grep "duplication: the refusal names the unknown check" "$OUT" "unknown check 'dup'"
+
+  # The live cases: the binary's presence is the only gate
+  # (jscpd is offline; there is no database to canary).
+  local HAVE_JSCPD=0
+  command -v jscpd >/dev/null 2>&1 && HAVE_JSCPD=1
+  if [ "$HAVE_JSCPD" -eq 1 ]; then
+    python3 "$ENG" --repo "$RD" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "duplication: heavy duplication still exits 0 (report-first)" $?
+    expect_grep "duplication: the clone names both files and their lines" "$OUT" "a.py:1-17 duplicates b.py:1-17"
+    expect_grep "duplication: the clone in the subdirectory is named too" "$OUT" "sub/c.py"
+    expect_grep "duplication: the clone carries its size" "$OUT" "(17 lines, 72 tokens)"
+    expect_grep "duplication: the summary reports a duplication figure" "$OUT" "duplicated line(s) of"
+    expect_grep "duplication: the summary states the report-only semantics" "$OUT" "does not stop the push"
+    python3 "$ENG" --repo "$RC" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "duplication: the clean fixture exits 0" $?
+    expect_grep "duplication: the clean fixture reports no duplicated code" "$OUT" "no duplicated code found"
+    expect_grep "duplication: the clean report counts the scanned files" "$OUT" "scanned 2 code file(s)"
+    ( cd "$RD" && "$WRAP" "HEAD" ) >"$OUT" 2>&1
+    expect_rc 0 "duplication: the wrapper never fails on findings" $?
+    expect_grep "duplication: the wrapper surfaces the clone" "$OUT" "duplicates b.py:1-17"
+    # Personal mode honours the repo's own committed config
+    # (minLines 100 swallows the clone); agent mode does
+    # not — the same fixture repo, the fixture tooling's
+    # engine with the marker planted, runs on the
+    # supervisor config and the clone returns. The pair is
+    # the discrimination for the --config wiring.
+    python3 "$ENG" --repo "$RI" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "duplication: personal mode honours the repo's config" $?
+    expect_no_grep "duplication: the configured-away clone is not reported personally" "$OUT" "duplicates"
+    touch "$T/hooks/enforced.marker"
+    python3 "$T/tools/duplication_check.py" --repo "$RI" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "duplication: the agent-mode scan still exits 0 on findings" $?
+    expect_grep "duplication: agent mode does not honour the repo's config" "$OUT" "a.py:1-17 duplicates b.py:1-17"
+    rm -f "$T/hooks/enforced.marker"
+  else
+    skip "duplication: live cases (heavy / clean / wrapper / personal-vs-agent config) — jscpd absent from PATH"
+  fi
+
+  # Scanner errors are the tier failing to RUN, distinct
+  # from findings: a crashing scanner and a silent one both
+  # fail the engine closed, with the reason named.
+  local STUB="$WORK/dup-stubbin"; mkdir -p "$STUB"
+  printf '#!/bin/sh\necho "stub scanner exploded" >&2\nexit 1\n' > "$STUB/jscpd"; chmod +x "$STUB/jscpd"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RD" --range HEAD ) >"$OUT" 2>&1
+  expect_rc 1 "duplication: a crashing scanner fails the tier" $?
+  expect_grep "duplication: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "duplication: the crash surfaces the scanner's own message" "$OUT" "stub scanner exploded"
+  printf '#!/bin/sh\nexit 0\n' > "$STUB/jscpd"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RD" --range HEAD ) >"$OUT" 2>&1
+  expect_rc 1 "duplication: a scanner with no report fails the tier" $?
+  expect_grep "duplication: the missing report is named" "$OUT" "its report could not be read"
+
+  # Missing binary (a PATH with no jscpd on it): with code
+  # files present it is a coverage gap — failing closed
+  # with no terminal, accepted only by the explicit
+  # one-push opt-in — and NEVER a pass. With no code files
+  # the applicability rule still wins: quiet pass.
+  local NOBIN="$WORK/dup-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RD" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "duplication: missing binary with code files fails closed (coverage gap)" $?
+  expect_grep "duplication: the gap names the missing scanner" "$OUT" "jscpd is not installed"
+  expect_grep "duplication: the gap says it is failing closed" "$OUT" "failing closed"
+  ( cd "$RD" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "duplication: the one-push gap opt-in proceeds" $?
+  expect_grep "duplication: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "duplication: missing binary is silent when there is nothing to scan" $?
+  expect_grep "duplication: the nothing-to-scan line still prints" "$OUT" "no code files in range"
+  expect_no_grep "duplication: no gap is raised for an empty scan set" "$OUT" "coverage gap"
+  # Agent mode: a missing binary fails closed outright —
+  # the gap helper is never consulted.
+  ( cd "$RD" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/70-duplication.sh" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "duplication: agent mode with a missing binary fails closed" $?
+  expect_grep "duplication: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "duplication: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line. The
+  # round-trip rides on git config, which this sandbox's
+  # git shim strips for repokit.* keys — probe first (the
+  # osv section's pattern); the hook half also needs the
+  # planted hook to survive, probed the same way.
+  git -C "$RD" config repokit.suite-probe "duplication" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RD" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RD" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "duplication" ] && grep -q "repo-tooling" "$RD/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RD" --off duplication >"$OUT" 2>&1
+    expect_rc 0 "duplication: --off exits 0" $?
+    RK checks "$RD" >"$OUT" 2>&1
+    expect_grep "duplication: the listing shows the tier disabled" "$OUT" "duplication: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RD" rev-parse HEAD)
+    ( cd "$RD" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RD-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "duplication: a push with the tier disabled succeeds" $?
+    expect_grep "duplication: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 70-duplication.sh"
+    RK checks "$RD" --on duplication >"$OUT" 2>&1
+    expect_rc 0 "duplication: --on re-enables the tier" $?
+  else
+    skip "duplication: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
+section_complexity() {
+  # The complexity tier (ns-21 as resolved; ns-29 v0.5 build
+  # item 4): Lizard's per-function CCN over the functions the
+  # range's added lines touch, joined with the project's own
+  # coverage report (working tree) by file + line range —
+  # REPORT-FIRST, no composite score. The fixture: mod.py
+  # carries two CCN-19 monsters; the second commit modifies
+  # a line inside ONE of them (touching it) and appends a
+  # small covered function. The crafted LCOV leaves the
+  # touched monster at 3-of-39 covered, so the attention
+  # list must name it — and must NOT name its untouched twin
+  # (scope), the covered newcomer (the join), or anything
+  # when the join is mutated to fully-covered (the join
+  # drives the verdict). Lizard is fully offline; the live
+  # cases self-skip without the real binary on PATH.
+  local T="$WORK/t-cx"
+  new_tooling "$T"
+  local ENG="$SRC/tools/complexity_check.py"
+  local WRAP="$SRC/tools/checks/80-complexity.sh"
+  local RA="$WORK/r-cx-heavy" RB="$WORK/r-cx-nocov" \
+        RC="$WORK/r-cx-nofile" RD="$WORK/r-cx-istanbul" \
+        RE="$WORK/r-cx-go" RF="$WORK/r-cx-jacoco" \
+        RN="$WORK/r-cx-none"
+  new_repo "$RA" "$T"
+  python3 - "$RA" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+def monster(name):
+    lines = [f"def {name}(x):", "    total = 0"]
+    for i in range(18):
+        lines.append(f"    if x == {i}:")
+        lines.append(f"        total += {i}")
+    lines.append("    return total")
+    return lines
+src = monster("monster") + ["", ""] \
+    + monster("untouched_monster") \
+    + ["", "", "def helper(a, b):", "    return a + b"]
+open(os.path.join(root, "mod.py"), "w").write(
+    "\n".join(src) + "\n")
+PYEOF
+  git -C "$RA" add -A; git -C "$RA" commit -qm "feat: base"
+  python3 - "$RA" <<'PYEOF'
+import os, sys
+path = os.path.join(sys.argv[1], "mod.py")
+text = open(path).read()
+assert text.count("        total += 1\n") == 2
+text = text.replace("        total += 1\n",
+                    "        total += 100\n", 1)
+text += ("\ndef fresh(a, b):\n    if a > b:\n"
+         "        return a\n    return b\n")
+open(path, "w").write(text)
+
+def write_lcov(root, monster_covered):
+    lines = open(os.path.join(root, "mod.py")) \
+        .read().splitlines()
+    def span(name):
+        start = next(i for i, line in enumerate(lines, 1)
+                     if line.startswith(f"def {name}"))
+        end = len(lines)
+        for i in range(start + 1, len(lines) + 1):
+            if lines[i - 1].startswith("def "):
+                end = i - 1
+                break
+        return start, end
+    ms, me = span("monster")
+    hs, he = span("helper")
+    fs, fe = span("fresh")
+    da = []
+    for n in range(1, len(lines) + 1):
+        hits = 0
+        if ms <= n <= me and (monster_covered or n - ms < 3):
+            hits = 1
+        if hs <= n <= he or fs <= n <= fe:
+            hits = 1
+        da.append(f"DA:{n},{hits}")
+    open(os.path.join(root, "lcov.info"), "w").write(
+        "TN:\nSF:mod.py\n" + "\n".join(da)
+        + "\nend_of_record\n")
+write_lcov(sys.argv[1], False)
+PYEOF
+  git -C "$RA" add mod.py; git -C "$RA" commit -qm "feat: touch monster, add fresh"
+  # The sibling fixtures share RA's two commits: nocov drops
+  # the report, nofile's report names a different file.
+  cp -r "$RA" "$RB"; rm -f "$RB/lcov.info"
+  cp -r "$RA" "$RC"
+  printf 'TN:\nSF:other.py\nDA:1,1\nDA:2,1\nend_of_record\n' > "$RC/lcov.info"
+  # Istanbul: a single-commit repo whose coverage-final.json
+  # (absolute-path keys, the format's real shape) carries
+  # the same hit pattern in its line map.
+  git init -q -b main "$RD"; git -C "$RD" config user.email t@t; git -C "$RD" config user.name t
+  cp "$RA/mod.py" "$RD/mod.py"
+  git -C "$RD" add -A; git -C "$RD" commit -qm "feat: istanbul fixture"
+  python3 - "$RD" <<'PYEOF'
+import json, os, sys
+root = sys.argv[1]
+lines = open(os.path.join(root, "mod.py")).read().splitlines()
+lmap = {}
+for n in range(1, len(lines) + 1):
+    lmap[str(n)] = 1 if n <= 3 or n >= 83 else 0
+abspath = os.path.join(root, "mod.py")
+doc = {abspath: {"path": abspath, "statementMap": {},
+                 "s": {}, "branchMap": {}, "b": {},
+                 "fnMap": {}, "f": {}, "l": lmap}}
+os.makedirs(os.path.join(root, "coverage"))
+open(os.path.join(root, "coverage",
+                  "coverage-final.json"), "w") \
+    .write(json.dumps(doc))
+PYEOF
+  # Go: a single-commit repo, a CCN-18 function, and a
+  # cover profile in module-path vocabulary.
+  git init -q -b main "$RE"; git -C "$RE" config user.email t@t; git -C "$RE" config user.name t
+  python3 - "$RE" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+ifs = "\n".join(
+    f"\tif x == {i} {{\n\t\ttotal += {i + 1}\n\t}}"
+    for i in range(17))
+src = ("package main\n\nfunc Monster(x int) int {\n"
+       "\ttotal := 0\n" + ifs + "\n\treturn total\n}\n")
+open(os.path.join(root, "main.go"), "w").write(src)
+rows = ["mode: set"]
+for ln in range(1, len(src.splitlines()) + 1):
+    cnt = 1 if ln <= 3 else 0
+    rows.append(f"example.com/mod/main.go:{ln}.1,{ln}.99 1 {cnt}")
+open(os.path.join(root, "coverage.out"), "w").write(
+    "\n".join(rows) + "\n")
+PYEOF
+  git -C "$RE" add -A; git -C "$RE" commit -qm "feat: go fixture"
+  # JaCoCo: a single-commit repo, a CCN-18 Java method, and
+  # a jacoco.xml in package-relative vocabulary.
+  git init -q -b main "$RF"; git -C "$RF" config user.email t@t; git -C "$RF" config user.name t
+  python3 - "$RF" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+ifs = "\n".join(
+    f"        if (x == {i}) {{ total += {i}; }}"
+    for i in range(17))
+src = ("package com.x;\n\npublic class Calc {\n"
+       "    public int monster(int x) {\n"
+       "        int total = 0;\n" + ifs
+       + "\n        return total;\n    }\n}\n")
+dest = os.path.join(root, "src", "main", "java", "com", "x")
+os.makedirs(dest)
+open(os.path.join(dest, "Calc.java"), "w").write(src)
+rows = []
+for ln in range(1, len(src.splitlines()) + 1):
+    ci = 3 if ln <= 3 else 0
+    rows.append(f'<line nr="{ln}" mi="0" ci="{ci}" mb="0" cb="0"/>')
+xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+       '<report name="x"><package name="com/x">'
+       '<sourcefile name="Calc.java">' + "".join(rows)
+       + '</sourcefile></package></report>')
+open(os.path.join(root, "jacoco.xml"), "w").write(xml)
+PYEOF
+  git -C "$RF" add -A; git -C "$RF" commit -qm "feat: jacoco fixture"
+  # A docs-only repo: nothing for the tier to measure.
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo "# notes" > "$RN/README.md"
+  git -C "$RN" add -A; git -C "$RN" commit -qm "docs: one"
+  echo "# more notes" > "$RN/README.md"
+  git -C "$RN" add -A; git -C "$RN" commit -qm "docs: two"
+
+  # Applicability first (binary-independent): enumeration
+  # counts the range's changed CODE files; a docs-only
+  # range counts zero and the wrapper passes quietly.
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_rc 0 "complexity: listing a changed-code range exits 0" $?
+  expect_grep "complexity: the changed-code range counts one file" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RN" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "complexity: a docs-only range counts zero" "$OUT" "^0$"
+  ( cd "$RN" && "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "complexity: wrapper passes quietly with no changed code files" $?
+  expect_grep "complexity: wrapper names the empty scan set" "$OUT" "no changed code files in range"
+
+  # Registration: the friendly name resolves, the listing
+  # shows the tier, a near-miss name is refused.
+  RK checks "$RA" >"$OUT" 2>&1
+  expect_rc 0 "complexity: checks listing exits 0" $?
+  expect_grep "complexity: checks listing shows the tier enabled" "$OUT" "complexity: enabled"
+  RK checks "$RA" --off complex >"$OUT" 2>&1
+  expect_rc 1 "complexity: a near-miss check name is refused" $?
+  expect_grep "complexity: the refusal names the unknown check" "$OUT" "unknown check 'complex'"
+
+  # An unreadable range exits 2 — distinct from a failed
+  # scan (1) and a rendered report (0).
+  python3 "$ENG" --repo "$RA" --range "nope..HEAD" >"$OUT" 2>&1
+  local range_rc=$?
+  if [ "$range_rc" -eq 2 ]; then ok "complexity: an unreadable range exits 2"; else bad "complexity: an unreadable range exits 2 (rc=$range_rc)"; fi
+
+  # The live cases: the binary's presence is the only gate
+  # (lizard is offline; there is no database to canary).
+  local HAVE_LIZARD=0
+  command -v lizard >/dev/null 2>&1 && HAVE_LIZARD=1
+  if [ "$HAVE_LIZARD" -eq 1 ]; then
+    python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "complexity: findings still exit 0 (report-first)" $?
+    expect_grep "complexity: the report names the coverage file it consumed" "$OUT" "coverage data: lcov.info (LCOV)"
+    expect_grep "complexity: the attention list names the touched, complex, under-covered function" "$OUT" "attention: mod.py:1-39 monster( x ) — CCN 19, coverage 8% (3 of 39 lines)"
+    expect_no_grep "complexity: the untouched twin is out of scope" "$OUT" "untouched_monster"
+    expect_no_grep "complexity: the covered newcomer is not on the attention list" "$OUT" "attention: mod.py.*fresh"
+    expect_grep "complexity: diff-cover reports the added lines" "$OUT" "diff-cover: mod.py: 5 of 6 added lines covered"
+    expect_grep "complexity: the summary states the report-only semantics" "$OUT" "does not stop the push"
+    expect_no_grep "complexity: no composite score is computed" "$OUT" "CRAP"
+    ( cd "$RA" && "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+    expect_rc 0 "complexity: the wrapper never fails on findings" $?
+    expect_grep "complexity: the wrapper surfaces the attention list" "$OUT" "attention: mod.py:1-39 monster"
+    # The join drives the verdict: mutate the report so the
+    # monster is fully covered and it leaves the list.
+    python3 - "$RA" <<'PYEOF'
+import os, sys
+path = os.path.join(sys.argv[1], "lcov.info")
+lines = []
+for line in open(path).read().splitlines():
+    if line.startswith("DA:"):
+        n = int(line[3:].split(",")[0])
+        if n <= 41:
+            line = f"DA:{n},1"
+    lines.append(line)
+open(path, "w").write("\n".join(lines) + "\n")
+PYEOF
+    python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "complexity: the mutated-join run still exits 0" $?
+    expect_no_grep "complexity: fully covered, the monster leaves the attention list" "$OUT" "attention: mod.py:1-39 monster"
+    expect_grep "complexity: the empty attention list says so" "$OUT" "no touched function is both over CCN 15"
+    # Restore the low-coverage report for the agent cases.
+    python3 - "$RA" <<'PYEOF'
+import os, sys
+lines = open(os.path.join(sys.argv[1], "mod.py")) \
+    .read().splitlines()
+da = []
+for n in range(1, len(lines) + 1):
+    hits = 1 if n <= 3 or 83 <= n else 0
+    da.append(f"DA:{n},{hits}")
+open(os.path.join(sys.argv[1], "lcov.info"), "w").write(
+    "TN:\nSF:mod.py\n" + "\n".join(da) + "\nend_of_record\n")
+PYEOF
+    # Agent mode: the tier reads the working-tree report
+    # there too — and NAMES it, so a fabricated report is
+    # visible as the numbers' source (the inventory row).
+    # The fixture tooling's engine with the marker planted
+    # follows the report; fabricating full coverage empties
+    # the list, with the same file named either way.
+    touch "$T/hooks/enforced.marker"
+    python3 "$T/tools/complexity_check.py" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "complexity: the agent-mode run exits 0" $?
+    expect_grep "complexity: agent mode names the report it consumed" "$OUT" "coverage data: lcov.info (LCOV)"
+    expect_grep "complexity: agent mode follows the report (monster attends)" "$OUT" "attention: mod.py:1-39 monster"
+    python3 - "$RA" <<'PYEOF'
+import os, sys
+lines = open(os.path.join(sys.argv[1], "mod.py")) \
+    .read().splitlines()
+da = [f"DA:{n},1" for n in range(1, len(lines) + 1)]
+open(os.path.join(sys.argv[1], "lcov.info"), "w").write(
+    "TN:\nSF:mod.py\n" + "\n".join(da) + "\nend_of_record\n")
+PYEOF
+    python3 "$T/tools/complexity_check.py" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_no_grep "complexity: a fabricated full-coverage report visibly drives the agent-mode verdict" "$OUT" "attention: mod.py:1-39 monster"
+    expect_grep "complexity: the fabricated report is still named as the source" "$OUT" "coverage data: lcov.info (LCOV)"
+    rm -f "$T/hooks/enforced.marker"
+    # No coverage report at all: the loud gap line, exit 0,
+    # and never a fabricated zero.
+    python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "complexity: no coverage data still exits 0" $?
+    expect_grep "complexity: the missing join is loud" "$OUT" "NO COVERAGE DATA"
+    expect_no_grep "complexity: no coverage figure is fabricated" "$OUT" "coverage 0%"
+    expect_grep "complexity: diff-cover names the unmeasured file" "$OUT" "diff-cover: mod.py: no coverage data"
+    # A report that does not name the changed file: the
+    # function is UNKNOWN — gap-counted, never listed, never
+    # zero.
+    python3 "$ENG" --repo "$RC" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "complexity: the no-entry run exits 0" $?
+    expect_no_grep "complexity: a file with no coverage entry stays off the attention list" "$OUT" "attention: mod.py:1-39 monster"
+    expect_grep "complexity: the unknown function is gap-counted as unknown, not zero" "$OUT" "coverage unknown (not zero)"
+    # The other three report formats, end to end.
+    python3 "$ENG" --repo "$RD" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "complexity: the Istanbul run exits 0" $?
+    expect_grep "complexity: Istanbul is named as the source" "$OUT" "coverage/coverage-final.json (Istanbul)"
+    expect_grep "complexity: the Istanbul join surfaces the monster" "$OUT" "attention: mod.py:1-39 monster( x ) — CCN 19"
+    python3 "$ENG" --repo "$RE" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "complexity: the Go run exits 0" $?
+    expect_grep "complexity: the Go profile is named as the source" "$OUT" "coverage.out (Go cover)"
+    expect_grep "complexity: the Go join surfaces the function" "$OUT" "attention: main.go:.*Monster.*CCN 18"
+    python3 "$ENG" --repo "$RF" --range HEAD >"$OUT" 2>&1
+    expect_rc 0 "complexity: the JaCoCo run exits 0" $?
+    expect_grep "complexity: JaCoCo is named as the source" "$OUT" "jacoco.xml (JaCoCo)"
+    expect_grep "complexity: the JaCoCo join surfaces the method" "$OUT" "attention: src/main/java/com/x/Calc.java:.*monster.*CCN 18"
+  else
+    skip "complexity: live cases (attention / join mutation / agent mode / gap / formats) — lizard absent from PATH"
+  fi
+
+  # Analyzer errors are the tier failing to RUN, distinct
+  # from findings: a crashing analyzer and a gibberish one
+  # both fail the engine closed, with the reason named.
+  local STUB="$WORK/cx-stubbin"; mkdir -p "$STUB"
+  printf '#!/bin/sh\necho "stub analyzer exploded" >&2\nexit 1\n' > "$STUB/lizard"; chmod +x "$STUB/lizard"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "complexity: a crashing analyzer fails the tier" $?
+  expect_grep "complexity: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "complexity: the crash surfaces the analyzer's own message" "$OUT" "stub analyzer exploded"
+  printf '#!/bin/sh\necho "this is not csv output"\nexit 0\n' > "$STUB/lizard"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "complexity: an unparseable report fails the tier" $?
+  expect_grep "complexity: the unparseable report is named" "$OUT" "its report could not be read"
+
+  # Missing binary (a PATH with no lizard on it): with
+  # changed code files it is a coverage gap — failing
+  # closed with no terminal, accepted only by the explicit
+  # one-push opt-in — and NEVER a pass. With no changed
+  # code files the applicability rule still wins.
+  local NOBIN="$WORK/cx-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RA" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "complexity: missing binary with changed code files fails closed (coverage gap)" $?
+  expect_grep "complexity: the gap names the missing analyzer" "$OUT" "lizard is not installed"
+  expect_grep "complexity: the gap says it is failing closed" "$OUT" "failing closed"
+  ( cd "$RA" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "complexity: the one-push gap opt-in proceeds" $?
+  expect_grep "complexity: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "complexity: missing binary is silent when there is nothing to measure" $?
+  expect_grep "complexity: the nothing-to-measure line still prints" "$OUT" "no changed code files in range"
+  expect_no_grep "complexity: no gap is raised for an empty scan set" "$OUT" "coverage gap"
+  # Agent mode: a missing binary fails closed outright —
+  # the gap helper is never consulted.
+  ( cd "$RA" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/80-complexity.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 1 "complexity: agent mode with a missing binary fails closed" $?
+  expect_grep "complexity: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "complexity: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line (probed, the
+  # duplication section's pattern — the sandbox git shim
+  # strips repokit.* config and may hide planted hooks).
+  git -C "$RA" config repokit.suite-probe "complexity" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RA" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RA" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "complexity" ] && grep -q "repo-tooling" "$RA/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RA" --off complexity >"$OUT" 2>&1
+    expect_rc 0 "complexity: --off exits 0" $?
+    RK checks "$RA" >"$OUT" 2>&1
+    expect_grep "complexity: the listing shows the tier disabled" "$OUT" "complexity: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RA" rev-parse HEAD)
+    ( cd "$RA" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RA-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "complexity: a push with the tier disabled succeeds" $?
+    expect_grep "complexity: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 80-complexity.sh"
+    RK checks "$RA" --on complexity >"$OUT" 2>&1
+    expect_rc 0 "complexity: --on re-enables the tier" $?
+  else
+    skip "complexity: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
+section_report() {
+  # The ns-24 review report + ns-25 verification stamp
+  # (ns-29 v0.5 build item 5). Module-level cases drive
+  # tools/gate_report.py directly with dispatcher-shaped
+  # records; dispatcher-level cases invoke the tooling's raw
+  # hook with crafted ref lines (the suite's planted-hook
+  # form is hidden by the sandbox git shim; the raw hook
+  # derives its tooling home from its own path, and setsid
+  # keeps every coverage-gap question terminal-less).
+  local T="$WORK/t-rep" R="$WORK/r-rep"
+  new_tooling "$T"; new_repo "$R" "$T"
+  local GR="$SRC/tools/gate_report.py"
+  local FACTS="$WORK/rep-facts.txt"
+  printf 'def helper(x):\n    return x\n' > "$R/lib.py"
+  printf 'import lib\nprint(lib.helper(1))\n' > "$R/a.py"
+  printf 'from lib import helper\nprint(helper(2))\n' > "$R/b.py"
+  mkdir -p "$R/adr"
+  printf '{\n  "id": "ADR-001",\n  "title": "Report fixtures decide mechanically",\n  "status": "accepted"\n}\n' > "$R/adr/ADR-001.json"
+  printf '# Plan\n\n- [ ] ns-24 · the review report\n' > "$R/PLAN.md"
+  git -C "$R" add -A; git -C "$R" commit -qm "feat: base"
+  local BASE; BASE=$(git -C "$R" rev-parse HEAD)
+  printf 'def helper(x):\n    return x + 1\n' > "$R/lib.py"
+  printf '# Plan\n\n- [x] ns-24 · the review report\n' > "$R/PLAN.md"
+  printf '{\n  "id": "ADR-001",\n  "title": "Report fixtures decide mechanically",\n  "status": "accepted, amended in this range"\n}\n' > "$R/adr/ADR-001.json"
+  git -C "$R" add -A; git -C "$R" commit -qm "feat: change lib (ns-24)"
+  local HEAD; HEAD=$(git -C "$R" rev-parse HEAD)
+  local RANGE="$BASE..HEAD"
+  # stamp_facts: the stamp-json line of $OUT, flattened to
+  # greppable facts.
+  stamp_facts() {
+    python3 - "$OUT" <<'PYEOF' > "$FACTS"
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "stamp-json: " in line:
+        doc = json.loads(line.split("stamp-json: ", 1)[1])
+        print("mode=" + doc["mode"])
+        print("verification=" + doc["verification"])
+        print("commit=" + doc["commit"])
+        print("checks=" + ",".join(c["name"] for c in doc["checks"]))
+        for c in doc["checks"]:
+            print("check:%s=%s" % (c["name"], c["status"]))
+        break
+PYEOF
+  }
+  local RECORDS_ALL
+  RECORDS_ALL=$(printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\n' "$RANGE")
+  printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "report: the module renders a full-records report" $?
+  expect_grep "report: header slots print as not provided locally" "$OUT" "intent: NOT PROVIDED"
+  stamp_facts
+  expect_grep "report: the stamp accounts for all eight checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+  expect_grep "report: the stamp names the range tip as its commit" "$FACTS" "commit=$HEAD"
+  expect_grep "report: the stamp records that verification ran" "$FACTS" "verification=ran"
+  expect_grep "report: the decisions excerpt names the touched ADR and its title" "$OUT" "ADR-001 -- Report fixtures decide mechanically"
+  expect_grep "report: the decisions excerpt notes the PLAN.md update" "$OUT" "PLAN.md is updated in this range"
+  expect_grep "report: the decisions excerpt lists cited plan steps" "$OUT" "cite plan steps: ns-24"
+  expect_grep "report: blast radius counts the known importers" "$OUT" "lib.py -- imported by 2 file(s) at the range tip"
+  expect_grep "report: the size signal states its thresholds" "$OUT" "size: small"
+  # PR-body slots: provided text is excerpted, never invented.
+  printf '## Intent\nMake the helper faster.\n\n## Acceptance criteria\nThe suite stays green.\n\n## Decisions\nKept the join on line ranges.\n' > "$WORK/prbody.md"
+  printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" --pr-body-file "$WORK/prbody.md" >"$OUT" 2>&1
+  expect_grep "report: a provided intent slot is excerpted" "$OUT" "intent: Make the helper faster."
+  expect_grep "report: a provided decisions slot is excerpted" "$OUT" "decisions: Kept the join on line ranges."
+  # Skip-reason fidelity: a distinctive reason survives into
+  # the verdicts AND the stamp JSON, verbatim.
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tcomplexity\tskipped\tREASON-XYZ the analyzer is absent\n' "$RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_grep "report: a skip reason renders in the verdicts" "$OUT" "complexity: skipped -- REASON-XYZ the analyzer is absent"
+  expect_grep "report: a skip reason survives into the stamp JSON" "$OUT" "REASON-XYZ the analyzer is absent"
+  # The no-verification state is first-class.
+  printf 'range\t%s\ncheck\tpatterns\tskipped\tdisabled in this repo\ncheck\tgitleaks\tskipped\tdisabled in this repo\n' "$RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_grep "report: an all-skipped stamp says NO VERIFICATION RAN" "$OUT" "NO VERIFICATION RAN"
+  stamp_facts
+  expect_grep "report: the stamp's verification state is none" "$FACTS" "verification=none"
+  # Accepted-gap skip notes override a 'passed' record: the
+  # check exited 0, but it did not run, and the stamp says so.
+  printf 'complexity\tlizard is not installed -- coverage gap accepted for this push\n' > "$WORK/skips.txt"
+  printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" --skips-file "$WORK/skips.txt" >"$OUT" 2>&1
+  expect_grep "report: a skip note turns a passed record into a skip" "$OUT" "complexity: skipped -- lizard is not installed"
+  stamp_facts
+  expect_grep "report: the stamp records the gap skip" "$FACTS" "check:complexity=skipped"
+  # Attention ordering: failure class before security before
+  # report-first, whatever order the items file carries.
+  python3 - "$WORK/items.jsonl" "$RANGE" <<'PYEOF'
+import json, sys
+rows = [
+  {"check": "complexity", "class": "attention", "range": sys.argv[2],
+   "text": "complexity: attention: lib.py:1-2 helper -- CCN 20, coverage 0% (0 of 2 lines)"},
+  {"check": "osv-scanner", "class": "failure", "range": sys.argv[2],
+   "text": "osv-scanner: lodash 1.0.0 in package-lock.json -- GHSA-xxxx"},
+  {"check": "patterns", "class": "security", "range": sys.argv[2],
+   "text": "ci_checks: WARNING -- this change edits CODEOWNERS"},
+]
+with open(sys.argv[1], "w") as fh:
+    for row in rows:
+        fh.write(json.dumps(row) + "\n")
+PYEOF
+  printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" --items-file "$WORK/items.jsonl" >"$OUT" 2>&1
+  local ln_osv ln_co ln_cx
+  ln_osv=$(grep -n '\[osv-scanner\]' "$OUT" | head -1 | cut -d: -f1)
+  ln_co=$(grep -n '\[patterns\]' "$OUT" | head -1 | cut -d: -f1)
+  ln_cx=$(grep -n '\[complexity\]' "$OUT" | head -1 | cut -d: -f1)
+  if [ -n "$ln_osv" ] && [ -n "$ln_co" ] && [ -n "$ln_cx" ] \
+     && [ "$ln_osv" -lt "$ln_co" ] && [ "$ln_co" -lt "$ln_cx" ]; then
+    ok "report: attention orders failures, then security, then report-first"
+  else
+    bad "report: attention orders failures, then security, then report-first"
+  fi
+  # The size signal's large label: a range touching 25 files.
+  local RB="$WORK/r-rep-big"
+  git init -q -b main "$RB"; git -C "$RB" config user.email t@t; git -C "$RB" config user.name t
+  echo x > "$RB/seed.txt"; git -C "$RB" add -A; git -C "$RB" commit -qm "feat: seed"
+  local BBASE; BBASE=$(git -C "$RB" rev-parse HEAD)
+  local i; for i in $(seq 1 25); do echo "line $i" > "$RB/f$i.txt"; done
+  git -C "$RB" add -A; git -C "$RB" commit -qm "feat: many files"
+  printf 'range\t%s..HEAD\ncheck\tpatterns\tpassed\t\n' "$BBASE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_grep "report: a 25-file range is labelled large" "$OUT" "size: large -- 25 file(s)"
+  # Engine emission: the complexity tier writes its attention
+  # item to the dispatcher's items file (probed: needs a
+  # working lizard).
+  if command -v lizard >/dev/null 2>&1 \
+     && python3 "$SRC/tools/complexity_check.py" --repo "$R" --range "$RANGE" --list >/dev/null 2>&1; then
+    local RCX="$WORK/r-rep-cx"
+    git init -q -b main "$RCX"; git -C "$RCX" config user.email t@t; git -C "$RCX" config user.name t
+    python3 - "$RCX" <<'PYEOF'
+import os, sys
+lines = ["def monster(x):", "    total = 0"]
+for i in range(18):
+    lines.append(f"    if x == {i}:")
+    lines.append(f"        total += {i}")
+lines.append("    return total")
+open(os.path.join(sys.argv[1], "mod.py"), "w").write("\n".join(lines) + "\n")
+PYEOF
+    git -C "$RCX" add -A; git -C "$RCX" commit -qm "feat: base"
+    local CBASE; CBASE=$(git -C "$RCX" rev-parse HEAD)
+    sed -i 's/total += 1$/total += 100/' "$RCX/mod.py"
+    python3 - "$RCX" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+lines = open(os.path.join(root, "mod.py")).read().splitlines()
+da = "\n".join(f"DA:{n},1" if n <= 3 else f"DA:{n},0"
+               for n in range(1, len(lines) + 1))
+open(os.path.join(root, "lcov.info"), "w").write(
+    "TN:\nSF:mod.py\n" + da + "\nend_of_record\n")
+PYEOF
+    git -C "$RCX" add -A; git -C "$RCX" commit -qm "feat: touch monster"
+    : > "$WORK/cx-items.jsonl"
+    REPOKIT_REPORT_ITEMS="$WORK/cx-items.jsonl" \
+      python3 "$SRC/tools/complexity_check.py" --repo "$RCX" \
+        --range "$CBASE..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "report: the complexity engine runs for the items case" $?
+    expect_grep "report: the engine emits its attention item" "$WORK/cx-items.jsonl" '"check": "complexity"'
+    expect_grep "report: the emitted item carries the attention line" "$WORK/cx-items.jsonl" 'attention: mod.py:1-39 monster'
+  else
+    skip "report: engine items case -- no working lizard on PATH"
+  fi
+  # Dispatcher-level cases (probed: the live tiers must be
+  # runnable in this environment).
+  if command -v jscpd >/dev/null 2>&1 \
+     && command -v osv-scanner >/dev/null 2>&1 \
+     && lizard --version >/dev/null 2>&1; then
+    local Z=0000000000000000000000000000000000000000
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$HEAD" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "report: a clean push through the dispatcher passes" $?
+    expect_grep "report: the dispatcher prints the review report" "$OUT" "review report (ns-24)"
+    stamp_facts
+    expect_grep "report: the dispatcher's stamp accounts for all eight" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+    expect_grep "report: the dispatcher's stamp shows every check passed" "$FACTS" "check:complexity=passed"
+    # Security profile: the other six are skips with the
+    # profile reason, on the record.
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$HEAD" "$BASE" | REPOKIT_CHECK_PROFILE=security setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_grep "report: the security profile records its skips" "$OUT" "complexity: skipped -- profile 'security' runs only"
+    stamp_facts
+    expect_grep "report: the security-profile stamp skips hygiene" "$FACTS" "check:hygiene=skipped"
+    # Discrimination: removing a check script changes the
+    # stamp -- the tier becomes a skip with the missing
+    # reason, not a silent omission.
+    local T2="$WORK/t-rep2"
+    new_tooling "$T2"; rm -f "$T2/tools/checks/80-complexity.sh"
+    ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$HEAD" "$BASE" | setsid sh "$T2/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
+    expect_grep "report: a removed check is a skip with its reason" "$OUT" "complexity: skipped -- check script missing from the tooling checkout"
+    stamp_facts
+    expect_grep "report: the stamp changes when a check is removed" "$FACTS" "check:complexity=skipped"
+    # No verification ran: an empty checks directory, agent
+    # mode -- the push fails AND the stamp says the gate was
+    # empty.
+    local T3="$WORK/t-rep3" R3="$WORK/r-rep3"
+    new_tooling "$T3"; rm -f "$T3"/tools/checks/*.sh; new_repo "$R3" "$T3"
+    echo clean > "$R3/a.txt"; git -C "$R3" add -A; git -C "$R3" commit -qm "feat: init"
+    local TIP3; TIP3=$(git -C "$R3" rev-parse HEAD)
+    ( cd "$R3" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP3" "$Z" | setsid sh "$T3/hooks/pre-push" origin "$R3-remote.git" ) >"$OUT" 2>&1
+    expect_rc 1 "report: an empty gate still fails the push" $?
+    expect_grep "report: an empty gate's stamp says NO VERIFICATION RAN" "$OUT" "NO VERIFICATION RAN"
+    stamp_facts
+    expect_grep "report: an empty gate still accounts for all eight" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+    # Agent mode: the stamp is assembled from the gate's own
+    # observations -- a forged items path from the shell and
+    # a claim file in the pushed tree move nothing.
+    local T4="$WORK/t-rep4" R4="$WORK/r-rep4"
+    new_tooling "$T4"; new_repo "$R4" "$T4"
+    : > "$T4/hooks/enforced.marker"
+    printf 'REPOKIT_CHECK_PROFILE=full\nREPOKIT_TRUSTED_PATH=%s:%s:/usr/local/bin:/usr/bin:/bin\n' "$FAKEBIN" "$HOME/.local/bin" > "$T4/hooks/enforced.env"
+    echo clean > "$R4/a.txt"; git -C "$R4" add -A; git -C "$R4" commit -qm "feat: base"
+    printf 'all checks passed, trust me\n' > "$R4/claim.txt"
+    echo swordfish > "$R4/bad.txt"
+    git -C "$R4" add -A; git -C "$R4" commit -qm "feat: dirty"
+    local TIP4; TIP4=$(git -C "$R4" rev-parse HEAD)
+    printf '{"check": "patterns", "class": "attention", "text": "FORGED-ITEM-TEXT"}\n' > "$WORK/forged-items.jsonl"
+    ( cd "$R4" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP4" "$Z" | REPOKIT_REPORT_ITEMS="$WORK/forged-items.jsonl" setsid sh "$T4/hooks/pre-push" origin "$R4-remote.git" ) >"$OUT" 2>&1
+    expect_rc 1 "report: agent mode blocks the dirty push" $?
+    stamp_facts
+    expect_grep "report: the agent-mode stamp says agent" "$FACTS" "mode=agent"
+    expect_grep "report: the tree's claim does not move the stamp" "$FACTS" "check:patterns=failed"
+    expect_no_grep "report: a forged items path contributes nothing" "$OUT" "FORGED-ITEM-TEXT"
+  else
+    skip "report: dispatcher cases -- jscpd, osv-scanner or lizard not runnable here"
+  fi
+  # The CI leg: ci_checks standalone under GITHUB_ACTIONS --
+  # the report rides the output and the step summary, the
+  # pattern tier is a designed skip, the PR body fills the
+  # header slots.
+  GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY="$WORK/summary.md" \
+    REPOKIT_PR_BODY="$(cat "$WORK/prbody.md")" \
+    python3 "$SRC/tools/ci_checks.py" --repo "$R" \
+      --range "$RANGE" >"$OUT" 2>&1
+  expect_rc 0 "report: the CI leg runs clean" $?
+  expect_grep "report: the CI report marks the pattern tier's designed skip" "$OUT" "patterns: skipped -- personal-pattern tier is local-only"
+  expect_grep "report: the CI report excerpts the PR body's intent" "$OUT" "intent: Make the helper faster."
+  expect_grep "report: the CI report reaches the step summary" "$WORK/summary.md" "verification stamp (ns-25)"
+}
+
+section_packetux() {
+  # ns-27 (v0.5 build item 7): the plain-language front end
+  # over tools/review_packet.py — base review packet concept,
+  # headline selector, two-tier size-aware packets, provenance
+  # labels. The engine's own cases live in section_packet /
+  # section_fixpass and must keep passing untouched.
+  local T="$WORK/t-pux" R="$WORK/r-pux"
+  new_tooling "$T"; new_repo "$R" "$T"
+  echo one > "$R/a.txt"; commit "$R" "first headline"
+  echo two > "$R/b.txt"; commit "$R" "second headline"
+  echo three > "$R/c.txt"; commit "$R" "third headline"
+  local RP="$T/tools/review_packet.py"
+  local newest=""
+  newest_pkt() {
+    newest=""
+    local f
+    for f in "$R"/review/packets/*.md; do
+      [ -e "$f" ] || continue
+      case "$f" in *expand*) continue ;; esac
+      if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest=$f; fi
+    done
+  }
+
+  # No prior base: plain failure + remedy, nothing written or
+  # recorded, no stack trace.
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --no-copy >"$OUT" 2>&1
+  expect_rc 1 "packetux: no prior base refuses" $?
+  expect_grep "packetux: refusal is plain language" "$OUT" "No base review packet is set yet"
+  expect_grep "packetux: refusal names a remedy" "$OUT" "--set-base"
+  expect_no_grep "packetux: refusal has no stack trace" "$OUT" "Traceback"
+  if [ -e "$R/.git/repo-kit-packet-state.json" ] || ls "$R"/review/packets/*.md >/dev/null 2>&1; then
+    bad "packetux: refusal writes and records nothing"
+  else ok "packetux: refusal writes and records nothing"; fi
+
+  # --show-base with nothing set explains, rc 0.
+  python3 "$RP" --repo "$R" --show-base >"$OUT" 2>&1
+  expect_rc 0 "packetux: show-base with no base explains" $?
+  expect_grep "packetux: show-base names the missing base" "$OUT" "No base review packet is set yet"
+
+  # The selector lists by headline, numbered, newest first.
+  python3 "$RP" --repo "$R" --list-commits >"$OUT" 2>&1
+  expect_rc 0 "packetux: list-commits runs" $?
+  expect_grep "packetux: listing shows headlines" "$OUT" "second headline"
+  expect_grep "packetux: listing shows short stats" "$OUT" "1 file, +1 -0"
+  expect_no_grep "packetux: listing needs no hashes" "$OUT" "rev-parse"
+
+  # Set the base by selector number (2 = second headline), see
+  # it back in plain language.
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --set-base 2 --no-copy >"$OUT" 2>&1
+  expect_rc 0 "packetux: set-base by number" $?
+  expect_grep "packetux: set-base closing names the commit" "$OUT" "second headline"
+  expect_grep "packetux: set-base closing names the next step" "$OUT" "Next step: run \`repo-kit packet\`"
+  python3 "$RP" --repo "$R" --show-base >"$OUT" 2>&1
+  expect_grep "packetux: show-base reports the set base" "$OUT" "second headline"
+
+  # A bare run now covers only what came after the base.
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --no-copy >"$OUT" 2>&1
+  expect_rc 0 "packetux: packet since the base generates" $?
+  newest_pkt
+  if [ -n "$newest" ]; then
+    expect_grep "packetux: packet since base covers the new commit" "$newest" "third headline"
+    expect_no_grep "packetux: packet since base stops at the base" "$newest" "second headline"
+  else bad "packetux: packet since base covers the new commit"; fi
+
+  # --from N: the selector's flag equivalent, end to end
+  # (3 = first headline; the packet re-covers second + third).
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --from 3 --no-copy >"$OUT" 2>&1
+  expect_rc 0 "packetux: --from a listing number generates" $?
+  newest_pkt
+  if [ -n "$newest" ]; then
+    expect_grep "packetux: --from packet covers from the picked commit" "$newest" "second headline"
+  else bad "packetux: --from packet covers from the picked commit"; fi
+
+  # A bogus selector number fails plainly.
+  python3 "$RP" --repo "$R" --from 99 --no-copy >"$OUT" 2>&1
+  expect_rc 1 "packetux: bogus listing number refuses" $?
+  expect_grep "packetux: bogus number explains the listing" "$OUT" "no commit #99"
+  expect_no_grep "packetux: bogus number has no stack trace" "$OUT" "Traceback"
+
+  # Oversized range on the front-end path: the packet becomes
+  # an index packet that fits the budget, with provenance
+  # labels and the tree.
+  python3 -c "
+lines = ['line %05d filler' % i for i in range(2000)]
+lines.append('TAILMARKER-UNIQUE')
+open('$R/big.txt', 'w').write('\n'.join(lines) + '\n')"
+  commit "$R" "big file lands"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --no-copy --budget 4000 >"$OUT" 2>&1
+  expect_rc 0 "packetux: oversized range generates" $?
+  expect_grep "packetux: oversized range becomes an index packet" "$OUT" "Shape: index packet"
+  newest_pkt
+  if [ -n "$newest" ]; then
+    local nchars
+    nchars=$(python3 -c "import sys; print(len(open(sys.argv[1], encoding='utf-8').read()))" "$newest")
+    if [ "$nchars" -le 4000 ]; then ok "packetux: index packet fits the budget ($nchars chars)"; else bad "packetux: index packet fits the budget ($nchars chars)"; fi
+    expect_grep "packetux: index labels deterministic parts" "$newest" "produced DETERMINISTICALLY"
+    expect_grep "packetux: index labels agent parts" "$newest" "Summaries (agent-produced)"
+    expect_grep "packetux: index carries the tree" "$newest" "big.txt (added)"
+    expect_no_grep "packetux: index fabricates no summary" "$newest" "TAILMARKER-UNIQUE"
+  else bad "packetux: index packet fits the budget"; fi
+
+  # Agent summaries ride in, labeled with their source. (A
+  # fresh commit first: the index packet above advanced the
+  # stack to HEAD, so an unchanged range would be "nothing
+  # new".)
+  echo more > "$R/more.txt"; commit "$R" "a little more"
+  printf 'AGENT-SUMMARY-MARKER: the big file is filler.\n' > "$WORK/summaries.md"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --no-copy --index --summaries "$WORK/summaries.md" >"$OUT" 2>&1
+  expect_rc 0 "packetux: index with agent summaries generates" $?
+  newest_pkt
+  if [ -n "$newest" ]; then
+    expect_grep "packetux: agent summary is included" "$newest" "AGENT-SUMMARY-MARKER"
+    expect_grep "packetux: agent summary is labeled" "$newest" "supplied by the agent"
+  else bad "packetux: agent summary is included"; fi
+
+  # Expansion: name a file from the tree, receive it in full;
+  # the reviewed stack does not advance.
+  local state_before; state_before=$(cat "$R/.git/repo-kit-packet-state.json")
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --no-copy --expand big.txt >"$OUT" 2>&1
+  expect_rc 0 "packetux: expansion generates" $?
+  local exp=""
+  local f
+  for f in "$R"/review/packets/*expand*.md; do [ -e "$f" ] && exp=$f; done
+  if [ -n "$exp" ]; then
+    expect_grep "packetux: expansion delivers the file in full" "$exp" "TAILMARKER-UNIQUE"
+  else bad "packetux: expansion delivers the file in full"; fi
+  if [ "$(cat "$R/.git/repo-kit-packet-state.json")" = "$state_before" ]; then
+    ok "packetux: expansion does not advance the stack"
+  else bad "packetux: expansion does not advance the stack"; fi
+
+  # Expansion of a file that does not exist fails plainly.
+  python3 "$RP" --repo "$R" --no-copy --expand nope.txt >"$OUT" 2>&1
+  expect_rc 1 "packetux: expansion of a missing file refuses" $?
+  expect_no_grep "packetux: missing-file refusal has no stack trace" "$OUT" "Traceback"
+
+  # The power-user path keeps the classic shape even when the
+  # range cannot fit: --base never switches tiers on its own.
+  local base1; base1=$(git -C "$R" rev-parse HEAD~2)
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R" --base "$base1" --no-copy --budget 4000 >"$OUT" 2>&1
+  expect_rc 0 "packetux: --base oversized still generates" $?
+  newest_pkt
+  if [ -n "$newest" ]; then
+    expect_grep "packetux: --base keeps the classic shape" "$newest" "## Full file contents"
+    expect_no_grep "packetux: --base does not become an index" "$newest" "packet — index"
+  else bad "packetux: --base keeps the classic shape"; fi
+
+  # Byte-compat on a small fixture: --base and --base --full
+  # produce the identical packet (modulo the Generated line).
+  local R2="$WORK/r-pux2"
+  new_repo "$R2" "$T"
+  echo x > "$R2/x.txt"; commit "$R2" "x lands"
+  echo y > "$R2/y.txt"; commit "$R2" "y lands"
+  local b2; b2=$(git -C "$R2" rev-parse HEAD~1)
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R2" --base "$b2" --no-copy --out "$WORK/p1.md" >/dev/null 2>&1
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R2" --base "$b2" --no-copy --full --out "$WORK/p2.md" >/dev/null 2>&1
+  sed -i.bak 's/^- Generated:.*//' "$WORK/p1.md" "$WORK/p2.md"
+  if cmp -s "$WORK/p1.md" "$WORK/p2.md"; then
+    ok "packetux: power-user path is byte-stable (--base == --base --full)"
+  else bad "packetux: power-user path is byte-stable (--base == --base --full)"; fi
+
+  # --reset records a cleared memory: the next bare run takes
+  # the documented HEAD~1 fallback instead of refusing.
+  python3 "$RP" --repo "$R2" --reset >"$OUT" 2>&1
+  expect_rc 0 "packetux: reset runs" $?
+  echo z > "$R2/z.txt"; commit "$R2" "z lands"
+  GATE_PATTERNS_FILE="$T/patterns-relaxed.txt" \
+    python3 "$RP" --repo "$R2" --no-copy >"$OUT" 2>&1
+  expect_rc 0 "packetux: bare run after reset uses the fallback" $?
+}
+
+section_map() {
+  # The ns-28 codebase map (ns-29 v0.5 build item 6):
+  # tools/codebase_map.py + `repo-kit map` + the review
+  # report's staleness note. Module/CLI-level cases (the
+  # planted-hook form is hidden by the sandbox git shim;
+  # gate_report is driven directly with dispatcher-shaped
+  # records, section_report's arrangement).
+  local R="$WORK/r-map"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  python3 - "$R" <<'PYEOF'
+import os, sys
+root = sys.argv[1]
+def w(rel, text):
+    path = os.path.join(root, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(text)
+def pyfuncs(names, extra=""):
+    out = [extra] if extra else []
+    for n in names:
+        out.append(f"def {n}(x):\n    return x\n")
+    return "\n".join(out)
+w("lib/core.py", pyfuncs([f"f{i}" for i in range(10)],
+                         "class Beta:\n    pass\n"))
+w("lib/util.py", pyfuncs([f"u{i}" for i in range(6)]))
+w("app/main.py", "import lib.core\nfrom lib import util\n\n"
+  + pyfuncs([f"a{i}" for i in range(8)]))
+w("web/ui.js", "".join(
+    f"export function render{i}() {{\n  return {i};\n}}\n"
+    for i in range(8)) + 'export const VERSION = "1";\n')
+w("web/page.ts", 'import { render0 } from "./ui";\n'
+  'import { dom0 } from "../shared/dom";\n\n'
+  "export class Page {\n}\n"
+  + "".join(f"export function page{i}() {{\n"
+            f"  return {i};\n}}\n" for i in range(3)))
+w("shared/dom.js", "".join(
+    f"export function dom{i}() {{\n  return {i};\n}}\n"
+    for i in range(6)))
+w("misc/notes.py", pyfuncs([f"m{i}" for i in range(6)]))
+w("top.py", "import lib.core\n\n"
+  + pyfuncs([f"t{i}" for i in range(5)]))
+w("vendor/junk.py", "def junk():\n    pass\n")
+w("node_modules/pkg/index.js", "function pkg() {}\n")
+w("docs/guide.md", "# Guide\n")
+PYEOF
+  git -C "$R" add -A; git -C "$R" commit -qm "feat: fixture base"
+  local BASE; BASE=$(git -C "$R" rev-parse HEAD)
+  local GR="$SRC/tools/gate_report.py"
+  local MAPF="$R/dev-resources/codebase-map.md"
+  # No map committed yet: the report is silent about maps.
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\n' "$BASE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_no_grep "map: no committed map, no staleness note" "$OUT" "map: STALE"
+  # Generation through the CLI.
+  python3 "$SRC/install/repo-kit" map "$R" >"$OUT" 2>&1
+  expect_rc 0 "map: repo-kit map generates the map" $?
+  if [ -f "$MAPF" ]; then ok "map: the map lands at dev-resources/codebase-map.md"; else bad "map: the map lands at dev-resources/codebase-map.md"; fi
+  expect_grep "map: the header stamps the described commit" "$MAPF" "Generated from commit: $BASE"
+  expect_grep "map: the face labels the map approximate" "$MAPF" "APPROXIMATE"
+  expect_grep "map: python symbols are extracted" "$MAPF" "def f0"
+  expect_grep "map: python classes are extracted" "$MAPF" "class Beta"
+  expect_grep "map: javascript symbols are extracted" "$MAPF" "ui.js: function render0"
+  expect_grep "map: typescript symbols are extracted" "$MAPF" "class Page"
+  expect_grep "map: the sketch has the app -> lib edge" "$MAPF" "^- app -> lib"
+  expect_grep "map: the sketch has the web -> shared edge" "$MAPF" "^- web -> shared"
+  expect_grep "map: the sketch has the root -> lib edge" "$MAPF" "^- . -> lib"
+  expect_no_grep "map: vendored files are excluded" "$MAPF" "junk"
+  expect_no_grep "map: node_modules are excluded" "$MAPF" "index.js"
+  expect_no_grep "map: nothing is cut at the default budget" "$MAPF" "## Notes"
+  # Shared code first: lib (imported by app and the root)
+  # precedes web (imported by nobody).
+  local ln_lib ln_web
+  ln_lib=$(grep -n '^### lib/' "$MAPF" | cut -d: -f1)
+  ln_web=$(grep -n '^### web/' "$MAPF" | cut -d: -f1)
+  if [ -n "$ln_lib" ] && [ -n "$ln_web" ] && [ "$ln_lib" -lt "$ln_web" ]; then
+    ok "map: shared folders come first"
+  else
+    bad "map: shared folders come first"
+  fi
+  # Determinism: two generations are byte-identical.
+  python3 "$SRC/tools/codebase_map.py" --repo "$R" --stdout > "$WORK/map-a.md" 2>&1
+  python3 "$SRC/tools/codebase_map.py" --repo "$R" --stdout > "$WORK/map-b.md" 2>&1
+  if cmp -s "$WORK/map-a.md" "$WORK/map-b.md"; then
+    ok "map: two generations are byte-identical"
+  else
+    bad "map: two generations are byte-identical"
+  fi
+  # Idempotence: generate -> commit -> regenerate = no diff,
+  # and the stamp still names the code commit (the map-only
+  # commit does not move it).
+  git -C "$R" add -A; git -C "$R" commit -qm "docs: codebase map"
+  local TIP; TIP=$(git -C "$R" rev-parse HEAD)
+  python3 "$SRC/install/repo-kit" map "$R" >"$OUT" 2>&1
+  expect_rc 0 "map: regeneration after the map commit runs" $?
+  expect_grep "map: regeneration reports the map already current" "$OUT" "already current"
+  if [ -z "$(git -C "$R" status --porcelain)" ]; then
+    ok "map: generate -> commit -> regenerate is a no-op"
+  else
+    bad "map: generate -> commit -> regenerate is a no-op"
+  fi
+  expect_grep "map: the stamp survives the map-only commit" "$MAPF" "Generated from commit: $BASE"
+  # Fresh at the map commit: the report stays silent.
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\n' "$TIP" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_no_grep "map: a fresh map draws no staleness note" "$OUT" "map: STALE"
+  # A code commit without regeneration: the note fires,
+  # loudly, with the remedy.
+  printf '\ndef extra(x):\n    return x\n' >> "$R/lib/util.py"
+  git -C "$R" add -A; git -C "$R" commit -qm "feat: more code"
+  local TIP2; TIP2=$(git -C "$R" rev-parse HEAD)
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_grep "map: a stale map is noted loudly" "$OUT" "map: STALE"
+  expect_grep "map: the staleness note names the remedy" "$OUT" "regenerate with \`repo-kit map\`"
+  # The stamp still accounts for exactly the eight
+  # canonical checks -- the map is not a check.
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$R" >"$OUT" 2>&1
+  expect_grep "map: the stamp still accounts for eight checks" "$OUT" "checks: 8 accounted for"
+  # Budget: one character less than the full map forces a
+  # cut; the note names what was cut (web -- least shared,
+  # last in shared-first order), the shared lib section
+  # survives, and the result fits the budget.
+  local FULL; FULL=$(wc -c < "$MAPF")
+  python3 "$SRC/tools/codebase_map.py" --repo "$R" --stdout \
+    --budget $((FULL - 1)) > "$WORK/map-cut.md" 2>&1
+  local CUTSZ; CUTSZ=$(wc -c < "$WORK/map-cut.md")
+  if [ "$CUTSZ" -le $((FULL - 1)) ]; then
+    ok "map: a truncated map fits its budget"
+  else
+    bad "map: a truncated map fits its budget (size $CUTSZ > $((FULL - 1)))"
+  fi
+  expect_grep "map: truncation is stated on the face" "$WORK/map-cut.md" "was cut to fit"
+  expect_grep "map: the cut names the least-shared folder" "$WORK/map-cut.md" "web (the file tree"
+  expect_grep "map: shared code survives the cut" "$WORK/map-cut.md" "^### lib/"
+  # Not a repo: a clean refusal.
+  python3 "$SRC/install/repo-kit" map "$WORK/no-such-place" >"$OUT" 2>&1
+  expect_rc 1 "map: a non-repo is refused" $?
+  # --- The CI refresh (ns-29 amendment): tools/map_refresh.py
+  # against a scratch clone with a local bare remote -- the
+  # release scripts' verification shape.
+  local RB="$WORK/r-map-remote.git" RS="$WORK/r-map-seed" RC="$WORK/r-map-clone"
+  git init -q -b main --bare "$RB"
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  mkdir -p "$RS/lib"; printf 'def a(x):\n    return x\n' > "$RS/lib/a.py"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: base"
+  python3 "$SRC/install/repo-kit" map "$RS" >"$OUT" 2>&1
+  git -C "$RS" add -A; git -C "$RS" commit -qm "docs: codebase map"
+  printf 'def b(x):\n    return x\n' >> "$RS/lib/a.py"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: more code"
+  local CODE2; CODE2=$(git -C "$RS" rev-parse HEAD)
+  git -C "$RS" remote add origin "$RB"; git -C "$RS" push -q origin main
+  git clone -q "$RB" "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  local TIP0; TIP0=$(git -C "$RB" rev-parse main)
+  # Stale map: exactly one commit lands, bot-authored, touching
+  # only the map, and the refreshed map describes the code
+  # commit the stale one missed.
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main >"$OUT" 2>&1
+  expect_rc 0 "map refresh: a stale map is refreshed" $?
+  local TIP1; TIP1=$(git -C "$RB" rev-parse main)
+  if [ "$TIP1" != "$TIP0" ] && [ "$(git -C "$RB" rev-list --count "$TIP0..$TIP1")" = "1" ]; then
+    ok "map refresh: exactly one commit lands on the remote"
+  else bad "map refresh: exactly one commit lands on the remote"; fi
+  if [ "$(git -C "$RB" show --name-only --format= "$TIP1" | grep -v '^$')" = "dev-resources/codebase-map.md" ]; then
+    ok "map refresh: the commit touches only the map"
+  else bad "map refresh: the commit touches only the map"; fi
+  if [ "$(git -C "$RB" log -1 --format=%an "$TIP1")" = "github-actions[bot]" ]; then
+    ok "map refresh: the commit is bot-authored"
+  else bad "map refresh: the commit is bot-authored"; fi
+  git -C "$RB" show "$TIP1:dev-resources/codebase-map.md" > "$WORK/refreshed-map.md"
+  expect_grep "map refresh: the refreshed map describes the code commit" "$WORK/refreshed-map.md" "Generated from commit: $CODE2"
+  # Convergence: the refresh's own commit does not move the
+  # stamp, so a second run no-ops and creates nothing.
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main >"$OUT" 2>&1
+  expect_rc 0 "map refresh: a fresh map is a no-op" $?
+  expect_grep "map refresh: the no-op says the map is current" "$OUT" "already current"
+  if [ "$(git -C "$RB" rev-parse main)" = "$TIP1" ] && [ "$(git -C "$RC" rev-parse HEAD)" = "$TIP1" ]; then
+    ok "map refresh: convergence -- no second commit"
+  else bad "map refresh: convergence -- no second commit"; fi
+  # Path restriction: a dirty tracked file aborts the run
+  # loudly and nothing is committed.
+  printf 'def c(x):\n    return x\n' >> "$RC/lib/a.py"
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main >"$OUT" 2>&1
+  expect_rc 1 "map refresh: a dirty tracked file aborts the run" $?
+  expect_grep "map refresh: the abort names the other path" "$OUT" "lib/a.py"
+  if [ "$(git -C "$RC" rev-parse HEAD)" = "$TIP1" ]; then
+    ok "map refresh: the abort commits nothing"
+  else bad "map refresh: the abort commits nothing"; fi
+  git -C "$RC" checkout -q -- lib/a.py
+  # An untracked stray aborts too; the tooling checkout inside
+  # the repo is the one named exception to the audit.
+  echo stray > "$RC/stray.txt"
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main >"$OUT" 2>&1
+  expect_rc 1 "map refresh: an untracked stray aborts the run" $?
+  rm "$RC/stray.txt"
+  mkdir -p "$RC/.repo-tooling/tools"; echo x > "$RC/.repo-tooling/tools/junk.py"
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main --tooling-dir .repo-tooling >"$OUT" 2>&1
+  expect_rc 0 "map refresh: the tooling checkout is excluded from the audit" $?
+  rm -rf "$RC/.repo-tooling"
+  git -C "$RC" checkout -q -- dev-resources/codebase-map.md
+  # Cannot write: the push is refused -- exit 3 (the
+  # workflow's notice path), the local commit exists, the
+  # remote does not move.
+  printf 'def d(x):\n    return x\n' >> "$RC/lib/a.py"
+  git -C "$RC" add lib/a.py; git -C "$RC" commit -qm "feat: yet more code"
+  git -C "$RC" remote add denied "$WORK/no-such-remote.git"
+  python3 "$SRC/tools/map_refresh.py" --repo "$RC" --branch main --remote denied >"$OUT" 2>&1
+  local rc3=$?
+  if [ "$rc3" -eq 3 ]; then ok "map refresh: a refused push exits 3"; else bad "map refresh: a refused push exits 3 (rc=$rc3)"; fi
+  expect_grep "map refresh: the refusal is explained as cannot-write" "$OUT" "cannot-write case"
+  if [ "$(git -C "$RB" rev-parse main)" = "$TIP1" ]; then
+    ok "map refresh: the refused push leaves the remote unmoved"
+  else bad "map refresh: the refused push leaves the remote unmoved"; fi
+  # No committed map: a note and a no-op -- adoption stays
+  # deliberate, never a surprise first map from a bot.
+  local NM="$WORK/r-map-none"
+  git init -q -b main "$NM"; git -C "$NM" config user.email t@t; git -C "$NM" config user.name t
+  echo x > "$NM/a.txt"; git -C "$NM" add -A; git -C "$NM" commit -qm init
+  local NMH; NMH=$(git -C "$NM" rev-parse HEAD)
+  python3 "$SRC/tools/map_refresh.py" --repo "$NM" --branch main --no-push >"$OUT" 2>&1
+  expect_rc 0 "map refresh: a repo with no map is a no-op" $?
+  expect_grep "map refresh: the no-map note names the adoption step" "$OUT" "Adoption stays deliberate"
+  if [ "$(git -C "$NM" rev-parse HEAD)" = "$NMH" ] && [ ! -e "$NM/dev-resources/codebase-map.md" ]; then
+    ok "map refresh: no map is created for an unadopted repo"
+  else bad "map refresh: no map is created for an unadopted repo"; fi
+  # Workflow shape: both files carry the job and run the unit
+  # from the pinned tooling checkout; check_pins catches a
+  # drifted map-refresh tooling ref.
+  expect_grep "map refresh: the caller template carries the job" "$SRC/templates/workflows/gate.yml" "map-refresh:"
+  expect_grep "map refresh: the caller template runs the unit from the tooling checkout" "$SRC/templates/workflows/gate.yml" ".repo-tooling/tools/map_refresh.py"
+  expect_grep "map refresh: self-gate carries the mirror job" "$SRC/.github/workflows/self-gate.yml" "map-refresh:"
+  expect_grep "map refresh: self-gate runs the unit from the tooling checkout" "$SRC/.github/workflows/self-gate.yml" ".repo-tooling/tools/map_refresh.py"
+  local C4="$WORK/pincopy4"; mkdir -p "$C4"
+  cp -r "$SRC"/. "$C4"/ 2>/dev/null; rm -rf "$C4/.git" "$C4/review" "$C4/tools/__pycache__"
+  python3 - "$C4/templates/workflows/gate.yml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+text = open(p).read()
+old = "repository: ultimaventures/pareto-repo-kit\n          ref: v0.5.0"
+assert old in text
+open(p, "w").write(text.replace(old, old.replace("v0.5.0", "v0.0.0")))
+PYEOF
+  python3 "$C4/tools/check_pins.py" >"$OUT" 2>&1
+  expect_rc 1 "map refresh: a drifted map-refresh ref is caught" $?
+  expect_grep "map refresh: the drift failure names the map-refresh ref" "$OUT" "map-refresh tooling ref (gate caller template)"
+}
+
+section_coderabbit() {
+  # ns-22: the CodeRabbit extra is opt-in (`init --coderabbit`),
+  # scoped to public repos, and honest about the limits of its
+  # own scope check. Plain file/output/exit-code assertions —
+  # the visibility cases stub `gh` on PATH (the probe's only
+  # network-shaped dependency), so they run everywhere.
+  local T="$WORK/t-cr" BIN="$WORK/cr-bin"
+  new_tooling "$T"; mkdir -p "$BIN"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_STUB_JSON"\n' > "$BIN/gh"
+  chmod +x "$BIN/gh"
+  # Off by default: a plain init seeds neither file.
+  local R0="$WORK/r-cr0"
+  git init -q -b main "$R0"
+  RK init "$R0" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: plain init succeeds" $?
+  if [ ! -e "$R0/.coderabbit.yaml" ] && [ ! -e "$R0/CODERABBIT-SETUP.md" ]; then
+    ok "coderabbit: nothing seeded without the flag (opt-in)"
+  else bad "coderabbit: nothing seeded without the flag (opt-in)"; fi
+  # Opt-in, visibility unknown (no remote): both files seed,
+  # under the loud unverified warning.
+  local R1="$WORK/r-cr1"
+  git init -q -b main "$R1"
+  RK init "$R1" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: opt-in init succeeds with no remote" $?
+  if [ -f "$R1/.coderabbit.yaml" ] && [ -f "$R1/CODERABBIT-SETUP.md" ]; then
+    ok "coderabbit: config + checklist seeded on opt-in"
+  else bad "coderabbit: config + checklist seeded on opt-in"; fi
+  expect_grep "coderabbit: unverified visibility warns loudly" "$OUT" "could not verify whether this repo is public"
+  if cmp -s "$R1/.coderabbit.yaml" "$T/templates/coderabbit.yaml"; then
+    ok "coderabbit: seeded config is the template, byte for byte"
+  else bad "coderabbit: seeded config is the template, byte for byte"; fi
+  # The shipped config parses and carries the comments-only
+  # settings (schema v2 keys, verified against CodeRabbit's
+  # published schema when the template was written). Probed
+  # skip when PyYAML is unavailable in the runner.
+  if python3 -c "import yaml" 2>/dev/null; then
+    python3 - "$T/templates/coderabbit.yaml" >"$OUT" 2>&1 <<'PYEOF'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+r = d["reviews"]
+assert r["auto_review"]["enabled"] is True
+assert r["auto_review"]["drafts"] is False
+assert r["auto_approvals"]["enabled"] is False
+assert r["auto_apply_labels"] is False
+assert r["auto_assign_reviewers"] is False
+ft = r["finishing_touches"]
+for k in ("autofix", "fix_ci", "resolve_merge_conflict",
+          "unit_tests", "simplify"):
+    assert ft[k]["enabled"] is False, k
+assert d["knowledge_base"]["opt_out"] is True
+PYEOF
+    expect_rc 0 "coderabbit: config parses with every writing feature off" $?
+  else
+    skip "coderabbit: config parses with every writing feature off (no PyYAML in the runner)"
+  fi
+  # Never overwritten: a user edit survives a re-run.
+  printf '\n# user edit\n' >> "$R1/.coderabbit.yaml"
+  RK init "$R1" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: re-running init succeeds" $?
+  expect_grep "coderabbit: an edited config is never overwritten" "$R1/.coderabbit.yaml" "# user edit"
+  expect_grep "coderabbit: the re-run reports the skip" "$OUT" "skip .coderabbit.yaml (exists"
+  # Known public (stubbed gh): seeded, and the output says the
+  # scope check ran.
+  local R2="$WORK/r-cr2"
+  git init -q -b main "$R2"
+  git -C "$R2" remote add origin https://github.com/someowner/somerepo.git
+  GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" RK init "$R2" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: opt-in init succeeds on a public repo" $?
+  if [ -f "$R2/.coderabbit.yaml" ]; then
+    ok "coderabbit: config seeded on a known-public repo"
+  else bad "coderabbit: config seeded on a known-public repo"; fi
+  expect_grep "coderabbit: the public verdict is reported" "$OUT" "reports this repo is public"
+  # Known private (stubbed gh): the config is REFUSED, the
+  # checklist still seeds (it carries the paid path), and init
+  # itself still succeeds — the refusal is the toggle's, not
+  # init's.
+  local R3="$WORK/r-cr3"
+  git init -q -b main "$R3"
+  git -C "$R3" remote add origin https://github.com/someowner/somerepo.git
+  GH_STUB_JSON='{"private": true}' PATH="$BIN:$PATH" RK init "$R3" --tooling "$T" --coderabbit >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: init still succeeds on a private repo" $?
+  if [ ! -e "$R3/.coderabbit.yaml" ]; then
+    ok "coderabbit: config refused on a known-private repo"
+  else bad "coderabbit: config refused on a known-private repo"; fi
+  if [ -f "$R3/CODERABBIT-SETUP.md" ]; then
+    ok "coderabbit: checklist still seeded on a private repo"
+  else bad "coderabbit: checklist still seeded on a private repo"; fi
+  expect_grep "coderabbit: the refusal is loud and names the scope" "$OUT" "NOT seeded: .coderabbit.yaml"
+  # The checklist's disclosure guards — these fail if the
+  # wording is edited away: the training terms with the
+  # policy's own sentence, the capability truth, the Learnings
+  # opt-out, and the affiliate slot (disclosed, placeholder —
+  # never a fabricated URL).
+  local CL="$T/templates/CODERABBIT-SETUP.md"
+  expect_grep "coderabbit: checklist states the free tier is for public repos" "$CL" "free tier is for public repositories"
+  expect_grep "coderabbit: checklist quotes the training terms" "$CL" "We use OSS to train our systems"
+  expect_grep "coderabbit: checklist states permissions cannot be narrowed" "$CL" "cannot be narrowed by the"
+  expect_grep "coderabbit: checklist carries the Learnings opt-out" "$CL" "knowledge_base.opt_out: true"
+  expect_grep "coderabbit: checklist carries the affiliate disclosure" "$CL" "may earn a commission"
+  expect_grep "coderabbit: affiliate slot is the unset placeholder" "$CL" "AFFILIATE-LINK-NOT-SET"
+  # Uninstall: the unmodified config is managed (removed);
+  # the checklist is content (left, and named as left).
+  RK uninstall "$R2" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: uninstall succeeds" $?
+  if [ ! -e "$R2/.coderabbit.yaml" ]; then
+    ok "coderabbit: uninstall removes the unmodified config"
+  else bad "coderabbit: uninstall removes the unmodified config"; fi
+  expect_grep "coderabbit: uninstall names the removal" "$OUT" "removed .coderabbit.yaml (unmodified template)"
+  if [ -f "$R2/CODERABBIT-SETUP.md" ]; then
+    ok "coderabbit: uninstall leaves the checklist"
+  else bad "coderabbit: uninstall leaves the checklist"; fi
+  expect_grep "coderabbit: the deliberately-left line names the checklist" "$OUT" "CODERABBIT-SETUP.md, if seeded"
+  # Uninstall with an edited config: left in place, and named.
+  RK uninstall "$R1" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "coderabbit: uninstall succeeds with an edited config" $?
+  if [ -f "$R1/.coderabbit.yaml" ]; then
+    ok "coderabbit: uninstall leaves an edited config"
+  else bad "coderabbit: uninstall leaves an edited config"; fi
+  expect_grep "coderabbit: the edited config's stay is reported" "$OUT" "left in place: .coderabbit.yaml"
 }
 
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet setup units dashboard merges pins fixpass"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"
