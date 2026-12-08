@@ -79,9 +79,15 @@ push() {
   return $?
 }
 # push_pty REPO INPUT — push under a pty, feeding INPUT on stdin lines.
+# GITHUB_ACTIONS is scrubbed: the suite itself runs inside GitHub
+# Actions, whose runner exports GITHUB_ACTIONS=true into every step,
+# and coverage_gap._tty() stands down on it (a CI run must never block
+# on input) — unscrubbed, this simulated local push never gets a
+# terminal and the adoption prompt silently never fires (the v0.5 PR's
+# tests job caught exactly that, 2026-12-08).
 push_pty() {
   local repo=$1 input=$2
-  printf '%s' "$input" | script -qec "git -C $repo push origin main" /dev/null >"$OUT" 2>&1
+  printf '%s' "$input" | env -u GITHUB_ACTIONS script -qec "git -C $repo push origin main" /dev/null >"$OUT" 2>&1
   return $?
 }
 
