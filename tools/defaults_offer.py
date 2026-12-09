@@ -40,6 +40,11 @@ values and fails closed on unknown keys — never sees it.
 repo-kit.toml edits here are surgical: existing lines,
 including the user's own comments, are preserved; only
 the four slot lines and the marker line are managed.
+The fifth key, custom (ns-43), is user-owned: this
+engine accepts a config that contains it and preserves
+its line exactly as written, but never offers, installs,
+adopts, composes into or rewrites it — it is written by
+hand only.
 
 DECLINES: a "no" at the pre-push prompt must stick, or
 the prompt becomes the nagging it exists to replace. It
@@ -103,6 +108,11 @@ except ImportError:  # Python < 3.11 has no stdlib TOML parser.
 LANGUAGES = repo_checks.LANGUAGES
 LANGUAGE_NAMES = repo_checks.LANGUAGE_NAMES
 SLOTS = repo_checks.SLOTS
+# Every key a repo-kit.toml may declare (the four slots
+# plus the user-owned custom key, ns-43): validation here
+# and in the gate speaks of this set, while the offer's
+# own composing/adoption machinery speaks only of SLOTS.
+DECLARED_SLOTS = repo_checks.DECLARED_SLOTS
 CONFIG_NAME = repo_checks.CONFIG_NAME
 # Read-only observation lives with the tier (repo_checks);
 # re-exported here so both entry points speak to one
@@ -214,7 +224,7 @@ DECLINE_KEY = "repokit.declined-adoptions"
 
 _TABLE_LINE = re.compile(r"^\s*\[")
 _KEY_LINE = re.compile(
-    r"^(format-check|lint|build|test)\s*=")
+    r"^(format-check|lint|build|test|custom)\s*=")
 
 
 class OfferError(Exception):
@@ -272,10 +282,10 @@ def read_toml_state(repo):
         return None, None, f"is not valid TOML ({exc})"
     decls = {}
     for key, command in data.items():
-        if key not in SLOTS:
+        if key not in DECLARED_SLOTS:
             return None, None, f"names unknown key {key!r} " \
                                f"(the keys are: " \
-                               f"{', '.join(SLOTS)})"
+                               f"{', '.join(DECLARED_SLOTS)})"
         if not isinstance(command, str) or not command.strip():
             return None, None, f"maps key {key!r} to no " \
                                "command — an empty declaration " \
@@ -289,9 +299,11 @@ def _write_toml(repo, decls, sets):
     """Write repo-kit.toml with the given declarations and
     installed-set marker, surgically: lines that are not a
     managed slot line or the marker (the user's comments,
-    blank lines) are preserved in place. A file containing
-    a [table] is beyond the managed grammar — the offer
-    refuses to edit it rather than guess."""
+    blank lines) are preserved in place, and a custom line
+    (ns-43) is preserved exactly as written — it is
+    user-owned and this engine never rewrites it. A file
+    containing a [table] is beyond the managed grammar —
+    the offer refuses to edit it rather than guess."""
     path = os.path.join(repo, CONFIG_NAME)
     lines = []
     old_text = None
@@ -302,7 +314,7 @@ def _write_toml(repo, decls, sets):
         if any(_TABLE_LINE.match(ln) for ln in lines):
             raise OfferError(
                 "repo-kit.toml contains a [table] section, "
-                "which is outside the flat four-key format "
+                "which is outside the flat five-key format "
                 "the gate reads — edit it by hand; the "
                 "offer will not guess at its structure")
     marker = None
@@ -321,7 +333,11 @@ def _write_toml(repo, decls, sets):
         if kmatch:
             slot = kmatch.group(1)
             seen.add(slot)
-            if slot in decls:
+            if slot == "custom":
+                # User-owned (ns-43): preserve the line
+                # exactly as written, never rewrite it.
+                out.append(ln)
+            elif slot in decls:
                 out.append(f"{slot} = {json.dumps(decls[slot])}")
             continue
         out.append(ln)
@@ -340,7 +356,7 @@ def _write_toml(repo, decls, sets):
         while idx < len(out) and out[idx].startswith("#"):
             idx += 1
         out.insert(idx, marker)
-    for slot in SLOTS:
+    for slot in DECLARED_SLOTS:
         if slot in decls and slot not in seen:
             out.append(f"{slot} = {json.dumps(decls[slot])}")
     new_text = "\n".join(out).rstrip("\n") + "\n"

@@ -24,9 +24,11 @@ How the range is chosen:
 
 The plain-language front end (ns-27) over the same engine:
   The operations above assume git fluency; these do not. The top of
-  the stack is the BASE REVIEW PACKET -- the anchor every "since the
+  the stack is the LAST REVIEW POINT -- the anchor every "since the
   last packet" range starts from. --show-base says what it is in
   plain words; --set-base REF (or a selector number) sets it.
+  (--show-base/--set-base keep their spellings as the power path;
+  only the user-facing term changed, in ns-41.)
   --list-commits prints the recent commits numbered, by headline
   (subject + date + short stat); --from N starts a packet at the
   commit with that number, and --pick asks for the number on the
@@ -49,6 +51,17 @@ The plain-language front end (ns-27) over the same engine:
   agent work (the summaries): the tool never fabricates a summary.
   --full forces the classic full packet; --base/--rollback/--reset
   remain the power-user path, unchanged.
+  --fresh-reviewer (ns-41) builds a different artifact: a bounded
+  ORIENTATION packet that brings a cold reviewer up to speed on
+  where the project STANDS -- status (from PLAN's state sections
+  and the project descriptor, where present), the ADR index plus
+  the full text of accepted ADRs, planning documents in full when
+  they fit, the codebase map, how to run the checks, and the
+  latest verification snapshot available. The same budget
+  discipline applies: what does not fit is NAMED in the packet
+  with its --expand path, never dropped quietly. A fresh packet
+  is not a diff review: it does NOT advance the last review
+  point, and it needs no last review point to exist.
 
 Where packets live:
   By default, review/packets/ inside the repo, next to a review/feedback/
@@ -842,6 +855,478 @@ def assemble_expansion(repo, repo_name, at_sha, at_line, wanted,
     return "".join(parts), included, omitted, notes
 
 
+# ------------------------------------------------- fresh reviewer packet
+
+FRESH_REVIEW_PROMPT = """\
+You are a fresh reviewer: you have not seen this project before, and
+this packet is your orientation. It states where the project STANDS,
+not what changed recently.
+
+Check for:
+1. Stale records -- does the stated status (finished / open /
+   deferred, known gaps) match what the codebase map and the
+   decision records imply? A record that disagrees with the code
+   is a finding, not a detail.
+2. Decisions -- do the accepted ADRs still describe the project
+   as it stands? Name any decision the current state appears to
+   contradict or quietly supersede.
+3. Gaps and risks -- what is blocked, undecided, or deferred, and
+   what does deferring it cost? Name anything the packet does not
+   mention that a project in this state would normally need.
+4. Next steps -- are the open steps the right ones, in the right
+   order, for the stated purpose?
+
+Be blunt, specific, and concrete. Where the packet names material
+it could not fit, ask for it by its expansion path rather than
+guessing at its contents.
+End with a verdict: oriented / oriented with gaps / not oriented
+(say what is missing).
+"""
+
+_PLAN_STEP_RX = re.compile(
+    r"^- \[(?P<done>[ x])\] (?P<id>[A-Za-z]+-\d+) · (?P<text>.*)$")
+_HEADLINE_CAP = 200
+
+
+def _read_committed(repo, head, rel):
+    """A file's text in the committed tree at head, or None --
+    the fresh packet's only source (ns-41, Major 4; owner
+    ruling 2026-12-08, option (a)): the header stamps HEAD and
+    HEAD^{tree}, so the contents must be that tree's. Working-
+    tree files are never read, and uncommitted edits stay
+    invisible, exactly as in the diff packets."""
+    return file_text_at(head, rel, repo)
+
+
+def _list_committed(repo, head, sub=None):
+    """Names of the blob entries directly under sub (the repo
+    root when sub is None) in the committed tree at head;
+    [] when sub is absent from that tree."""
+    tree = head if sub is None else "%s:%s" % (head, sub)
+    p = sh(["git", "ls-tree", tree], repo)
+    if p.returncode != 0:
+        return []
+    names = []
+    for line in p.stdout.splitlines():
+        meta, _, name = line.partition("\t")
+        parts = meta.split()
+        if len(parts) >= 2 and parts[1] == "blob" and name:
+            names.append(name)
+    return names
+
+
+def _flat_yaml(text):
+    """Tiny parser for the flat project descriptor (no nested
+    maps) -- the same shape tools/render_dashboard.py reads."""
+    data = {}
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = re.match(r"^([a-z_]+):\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if val in (">-", ">"):
+            buf = []
+            while i < len(lines) and (lines[i].startswith("  ")
+                                      or not lines[i].strip()):
+                buf.append(lines[i].strip())
+                i += 1
+            val = " ".join(buf).strip()
+        data[key] = val.strip("'\"")
+    return data
+
+
+def _parse_plan_steps(text):
+    """PLAN.md -> [{section, id, done, text, blocked_by}], with
+    indented continuation lines joined (the dashboard's rules)."""
+    steps = []
+    current = None
+    step = None
+    for line in text.splitlines():
+        h = re.match(r"^## (.+)$", line)
+        if h:
+            current = h.group(1).strip()
+            step = None
+            continue
+        m = _PLAN_STEP_RX.match(line)
+        if m and current:
+            step = {"section": current, "id": m.group("id"),
+                    "done": m.group("done") == "x",
+                    "text": m.group("text").strip(),
+                    "blocked_by": None}
+            steps.append(step)
+            continue
+        c = re.match(r"^\s+(\S.*)$", line)
+        if c and step is not None:
+            t = c.group(1).strip()
+            b = re.search(r"blocked-by:\s*(\S+)", t)
+            if b:
+                step["blocked_by"] = b.group(1)
+            else:
+                step["text"] += " " + t
+    return steps
+
+
+def _headline(text):
+    """A step's headline: its text capped, the cap marked -- an
+    excerpt, never a silent cut. Full text lives in PLAN.md."""
+    if len(text) <= _HEADLINE_CAP:
+        return text
+    return text[:_HEADLINE_CAP].rstrip() + " …"
+
+
+def _is_deferred(step):
+    t = step["text"].lower()
+    return "deferred" in t or "queued" in t
+
+
+def _load_adrs(repo, head):
+    """[(id, title, status, date, raw_text, parsed)] from adr/
+    in the committed tree at head, in filename order; the
+    ADR-000 template is not a decision."""
+    out = []
+    for name in sorted(_list_committed(repo, head, "adr")):
+        if not re.match(r"ADR-\d+\.json$", name):
+            continue
+        raw = _read_committed(repo, head, os.path.join("adr", name))
+        if raw is None:
+            continue
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if data is not None and data.get("id") == "ADR-000":
+            continue  # the template
+        out.append({
+            "file": os.path.join("adr", name), "raw": raw,
+            "data": data,
+            "id": (data or {}).get("id", name[:-5]),
+            "title": (data or {}).get("title",
+                                      "(unreadable as JSON)"),
+            "status": (data or {}).get("status", "unknown"),
+            "date": (data or {}).get("date", "")})
+    return out
+
+
+def _check_lines(repo, head):
+    """How to run this repo's checks, from the surfaces that
+    declare them in the committed tree at head -- named, never
+    invented."""
+    lines = []
+    toml = _read_committed(repo, head, "repo-kit.toml")
+    if toml:
+        for key in ("format-check", "lint", "build", "test",
+                    "custom"):
+            m = re.search(r'^%s\s*=\s*(?:"([^"]+)"|\'([^\']+)\')'
+                          % re.escape(key), toml, re.M)
+            if m:
+                lines.append("- %s (declared in `repo-kit.toml`): "
+                             "`%s`" % (key, m.group(1) or m.group(2)))
+    if "run_tests.sh" in _list_committed(repo, head, "tests"):
+        lines.append("- Test suite: `bash tests/run_tests.sh`")
+    mk = _read_committed(repo, head, "Makefile")
+    if mk:
+        for target in ("test", "check", "lint"):
+            if re.search(r"^%s\s*:" % target, mk, re.M):
+                lines.append("- Makefile: `make %s`" % target)
+    if not lines:
+        lines.append("- No check commands are declared in the "
+                     "surfaces this tool reads (`repo-kit.toml`, "
+                     "`tests/run_tests.sh`, `Makefile`) -- ask the "
+                     "project, do not guess.")
+    return lines
+
+
+def assemble_fresh(repo, repo_name, branch, head, stack, budget):
+    """The fresh reviewer packet (ns-41): a bounded orientation
+    packet. Deterministic parts only -- status excerpts, the ADR
+    index, file texts -- and no agent-produced content: where a
+    summary would go, the packet says the tool does not write
+    one. Every source is read from the committed tree at head
+    (Major 4, owner ruling 2026-12-08): the header's HEAD /
+    HEAD^{tree} stamp is the tree the contents came from, and
+    uncommitted edits are invisible. Optional blocks are
+    fitted in a stated priority order; anything that does not
+    fit is named, with its expansion path, in the closing
+    section. Returns (text, notes)."""
+    notes = []
+    head_line = commit_line(repo, head)
+    if stack:
+        top = stack[-1]
+        anchor = ("`%s` — %s" % (short(top["sha"]),
+                                 commit_line(repo, top["sha"])))
+    else:
+        anchor = "none set"
+
+    h = ["# Code review packet — fresh reviewer\n"]
+    h.append("- Repo: `%s` (branch `%s`)" % (repo_name, branch))
+    h.append("- Project state at: %s (`%s`)" % (head_line, short(head)))
+    h.append("- Generated: %s UTC"
+             % datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"))
+    h.append("- Tree: `%s` (`git rev-parse HEAD^{tree}`)"
+             % git(["rev-parse", "HEAD^{tree}"], repo).strip())
+    h.append("- Contents: the committed tree at the commit "
+             "above -- uncommitted working-tree changes are "
+             "NOT included.")
+    h.append("- This is a FRESH REVIEWER packet: an orientation to "
+             "where the project stands, not a diff review of a "
+             "commit range.")
+    h.append("- Last review point: %s. This packet does NOT move "
+             "it." % anchor)
+    h.append("\n## How this packet was produced\n")
+    h.append("- Status, the decision index, check commands and "
+             "file selection: produced DETERMINISTICALLY by "
+             "`repo-kit packet --fresh-reviewer` from the "
+             "committed tree at the commit above (the project "
+             "descriptor, `PLAN.md`, `adr/`, the codebase map, "
+             "as committed there).")
+    h.append("- Agent-produced content: NONE. This tool does not "
+             "write summaries or assessments; status headlines "
+             "below are mechanical excerpts of `PLAN.md` step "
+             "lines (capped at %d characters, the cap marked "
+             "with …), not paraphrases." % _HEADLINE_CAP)
+    h.append("\n## Instructions for the reviewer\n\n"
+             + FRESH_REVIEW_PROMPT.rstrip() + "\n")
+
+    # (a) Status -------------------------------------------------
+    h.append("\n## Status\n")
+    desc = None
+    for cand in ("project.public.yaml", "project.yaml"):
+        raw = _read_committed(repo, head, cand)
+        if raw is not None:
+            desc = _flat_yaml(raw)
+            h.append("### Purpose (from `%s`)\n" % cand)
+            for key, label in (("name", "Project"), ("status",
+                               "Status"), ("tagline", "Tagline"),
+                               ("summary", "Summary")):
+                if desc.get(key):
+                    h.append("- %s: %s" % (label, desc[key]))
+            break
+    if desc is None:
+        readme = _read_committed(repo, head, "README.md")
+        para = []
+        if readme:
+            for line in readme.splitlines():
+                if line.startswith("#"):
+                    continue
+                if not line.strip():
+                    if para:
+                        break
+                    continue
+                para.append(line.strip())
+        if para:
+            h.append("### Purpose (first paragraph of `README.md`)\n")
+            h.append(" ".join(para))
+        else:
+            h.append("- Purpose: no project descriptor "
+                     "(`project.public.yaml`) and no usable "
+                     "`README.md` paragraph found -- the packet "
+                     "does not invent one.")
+    plan_raw = _read_committed(repo, head, "PLAN.md")
+    steps = _parse_plan_steps(plan_raw) if plan_raw is not None else []
+    if plan_raw is None:
+        h.append("\n- No `PLAN.md` found: finished / open / "
+                 "deferred state cannot be stated from plan "
+                 "records, and none is claimed.")
+    else:
+        finished = [s for s in steps if s["done"]]
+        deferred = [s for s in steps if not s["done"]
+                    and _is_deferred(s)]
+        open_steps = [s for s in steps if not s["done"]
+                      and not _is_deferred(s)
+                      and s["section"] != "Open decisions"]
+        decisions = [s for s in steps if not s["done"]
+                     and s["section"] == "Open decisions"]
+        blocked = [s for s in steps if not s["done"]
+                   and s["blocked_by"]]
+
+        def step_list(title, rows, empty):
+            h.append("\n### %s (%d)\n" % (title, len(rows)))
+            if not rows:
+                h.append("- %s" % empty)
+            for s in rows:
+                extra = (" (blocked-by: %s)" % s["blocked_by"]
+                         if s["blocked_by"] else "")
+                h.append("- `%s` %s%s" % (s["id"], _headline(s["text"]),
+                                          extra))
+        step_list("Finished", finished, "none recorded as done.")
+        step_list("In progress / open", open_steps,
+                  "none recorded as open.")
+        step_list("Deferred", deferred, "none recorded as deferred.")
+        h.append("\n### Known gaps\n")
+        if blocked or decisions:
+            for s in blocked:
+                h.append("- `%s` is blocked-by %s: %s"
+                         % (s["id"], s["blocked_by"],
+                            _headline(s["text"])))
+            for s in decisions:
+                h.append("- Open decision `%s`: %s"
+                         % (s["id"], _headline(s["text"])))
+            h.append("- These are the gaps PLAN.md itself records "
+                     "(blocked steps and open decisions); the "
+                     "packet claims no others.")
+        else:
+            h.append("- None recorded in `PLAN.md` (no blocked "
+                     "steps, no open decisions) -- that is a "
+                     "statement about the records, not a claim "
+                     "that the project has no gaps.")
+
+    # (b) Decision index ----------------------------------------
+    adrs = _load_adrs(repo, head)
+    h.append("\n## Decisions — index (`adr/`)\n")
+    if not adrs:
+        h.append("- No decision records found in `adr/`.")
+    for a in adrs:
+        h.append("- `%s` (%s%s) %s — `%s`"
+                 % (a["id"], a["status"],
+                    ", " + a["date"] if a["date"] else "",
+                    a["title"], a["file"]))
+
+    # (d, commands half) Checks ---------------------------------
+    h.append("\n## Checks and verification\n")
+    h.extend(_check_lines(repo, head))
+    snap_rel = None
+    for cand in ("STATE.md", os.path.join("_site", "STATE.md")):
+        if _read_committed(repo, head, cand) is not None:
+            snap_rel = cand
+            break
+    if snap_rel:
+        h.append("- Latest verification snapshot available: "
+                 "`%s` (included in full below if it fits; "
+                 "otherwise named at the end)." % snap_rel)
+    else:
+        h.append("- Latest verification snapshot: none found "
+                 "(`STATE.md` / `_site/STATE.md`) -- no snapshot "
+                 "is claimed.")
+    map_rel = os.path.join("dev-resources", "codebase-map.md")
+    map_raw = _read_committed(repo, head, map_rel)
+    if map_raw is not None:
+        h.append("- Codebase map: `%s` (included in full below "
+                 "if it fits; otherwise named at the end)."
+                 % map_rel)
+    else:
+        h.append("- Codebase map: none at `%s` -- run "
+                 "`repo-kit map` to create one; none is claimed "
+                 "here." % map_rel)
+
+    # (e) Review instructions + expansion path -------------------
+    h.append("\n## Getting more\n")
+    h.append("- Anything named at the end of this packet as not "
+             "included can be requested in full at the commit "
+             "above: `repo-kit packet --expand <path>`.")
+    h.append("- A diff review of recent work is a different "
+             "packet: `repo-kit packet` covers everything since "
+             "the last review point.")
+    h.append("- Once you are oriented, the last review point is "
+             "normally set to the commit above "
+             "(`repo-kit packet --set-base HEAD`), so subsequent "
+             "packets are deltas from here.")
+    mandatory = "\n".join(h) + "\n"
+
+    # Optional blocks, in budget priority order: verification
+    # snapshot, codebase map, accepted ADRs in full (index
+    # order), planning documents in full (PLAN.md first, then
+    # the other root-level Markdown documents, sorted; README.md
+    # is not a planning document -- its opening already served
+    # as the purpose fallback above).
+    items = []  # (label, block, expand_path)
+    if snap_rel:
+        items.append(("verification snapshot `%s`" % snap_rel,
+                      "\n## Verification snapshot — `%s` (in full)\n\n"
+                      "````\n%s\n````\n"
+                      % (snap_rel, _read_committed(repo, head, snap_rel).rstrip()),
+                      snap_rel))
+    if map_raw is not None:
+        items.append(("codebase map `%s`" % map_rel,
+                      "\n## Codebase map — `%s` (in full)\n\n````\n%s\n````\n"
+                      % (map_rel, map_raw.rstrip()), map_rel))
+    for a in adrs:
+        if a["status"] == "accepted":
+            items.append(("decision record `%s` (%s)"
+                          % (a["file"], a["id"]),
+                          "\n## Decision record — `%s` %s (in full)\n\n"
+                          "````json\n%s\n````\n"
+                          % (a["id"], a["title"], a["raw"].rstrip()),
+                          a["file"]))
+    plan_docs = []
+    if plan_raw is not None:
+        plan_docs.append("PLAN.md")
+    for name in sorted(_list_committed(repo, head)):
+        if name.endswith(".md") and name not in ("PLAN.md",
+                                                 "README.md"):
+            plan_docs.append(name)
+    unreadable = []  # (label, path): committed but not text
+    for rel in plan_docs:
+        raw = _read_committed(repo, head, rel)
+        if raw is None:
+            # A committed blob that is not text (a binary file
+            # under a .md name): name it in the closing section
+            # instead of crashing on it (reviewer nit, folded
+            # in after the v0.5.1 confirmation).
+            unreadable.append(("planning document `%s`" % rel, rel))
+            continue
+        items.append(("planning document `%s`" % rel,
+                      "\n## Planning document — `%s` (in full)\n\n"
+                      "````\n%s\n````\n" % (rel, raw.rstrip()), rel))
+
+    def not_included(omitted):
+        if not omitted and not unreadable:
+            return ("\n## Not included\n\n- Nothing was omitted: "
+                    "every part named above is in this packet "
+                    "in full.\n")
+        parts = ["\n## Not included — and how to get it\n"]
+        if omitted:
+            parts.append("The following did not fit the character "
+                         "budget (%d). Each is named with its "
+                         "expansion path; nothing was truncated "
+                         "silently or cut mid-file.\n" % budget)
+            for label, _block, path in omitted:
+                parts.append("- %s — over the character budget. "
+                             "Expansion: `repo-kit packet "
+                             "--expand %s`" % (label, path))
+        for label, _path in unreadable:
+            parts.append("- %s — not text: the committed file "
+                         "is binary, so it cannot be reproduced "
+                         "in this packet. It is named here so its "
+                         "absence is not silent; read it in the "
+                         "repo at the commit above." % label)
+        return "\n".join(parts) + "\n"
+
+    included, omitted = [], []
+    for i, item in enumerate(items):
+        rest = items[i + 1:]
+        tentative_omitted = omitted + rest
+        cand = (mandatory + "".join(b for _l, b, _p in included)
+                + item[1] + not_included(tentative_omitted))
+        if len(cand) <= budget:
+            included.append(item)
+        else:
+            omitted.append(item)
+    text = (mandatory + "".join(b for _l, b, _p in included)
+            + not_included(omitted))
+    if len(text) > budget:
+        marker = "\n[elided to fit the character budget]\n"
+        text = text[:max(budget - len(marker), 0)] + marker
+        notes.append("even the mandatory orientation sections "
+                     "exceed the character budget; the packet "
+                     "was hard-trimmed -- raise --budget for a "
+                     "complete one")
+    for label, _b, _p in omitted:
+        notes.append("%s omitted (over the character budget) -- "
+                     "named in the packet with its expansion path"
+                     % label)
+    for label, _p in unreadable:
+        notes.append("%s omitted (not text -- the committed "
+                     "file is binary) -- named in the packet"
+                     % label)
+    return text, notes
+
+
 def ensure_review_dirs(repo):
     """Create review/packets + review/feedback and the nested
     .gitignore that keeps the whole folder local-only."""
@@ -860,7 +1345,10 @@ def main(argv=None):
         description="Build a review packet: one self-contained markdown "
                     "file covering a commit range (commit list, stats, "
                     "diff, full changed-file texts), ready to hand to "
-                    "any reviewer.")
+                    "any reviewer.",
+        epilog="State: .git/repo-kit-packet-state.json in the repo "
+               "(the last review point and the packet history) and "
+               "the packets under review/packets/ in the repo.")
     ap.add_argument("--repo", default=".",
                     help="repo path (default: current directory)")
     ap.add_argument("--base", default=None,
@@ -906,12 +1394,12 @@ def main(argv=None):
                          "from --list-commits, or any ref (branch, "
                          "tag, commit id)")
     ap.add_argument("--show-base", action="store_true",
-                    help="show the base review packet — the commit "
+                    help="show the last review point — the commit "
                          "the next packet will start after — in "
                          "plain language, and exit")
     ap.add_argument("--set-base", dest="set_base", default=None,
                     metavar="N|REF",
-                    help="set the base review packet: record this "
+                    help="set the last review point: record this "
                          "commit (a listing number or any ref) as "
                          "already reviewed, so the next packet "
                          "starts after it, and exit")
@@ -930,6 +1418,14 @@ def main(argv=None):
                     help="a file holding agent-written summaries "
                          "to include in the index packet's "
                          "Summaries section, labeled agent-produced")
+    ap.add_argument("--fresh-reviewer", action="store_true",
+                    help="produce a fresh reviewer packet: a bounded "
+                         "orientation packet on where the project "
+                         "stands (status, decisions, planning "
+                         "documents, codebase map, checks) for a "
+                         "reviewer who has not seen the project; "
+                         "does not advance the last review point "
+                         "and needs none set")
     ap.add_argument("--expand", nargs="+", default=None,
                     metavar="PATH",
                     help="produce an expansion packet holding the "
@@ -944,11 +1440,23 @@ def main(argv=None):
     ops = sum([bool(args.history), args.rollback is not None,
                bool(args.reset), bool(args.list_commits),
                bool(args.show_base), args.set_base is not None,
+               bool(args.fresh_reviewer),
                args.expand is not None])
     if ops > 1:
         print("error: --history, --rollback, --reset, --list-commits, "
-              "--show-base, --set-base and --expand are mutually "
-              "exclusive operations -- pick one.", file=sys.stderr)
+              "--show-base, --set-base, --fresh-reviewer and "
+              "--expand are mutually exclusive operations -- pick "
+              "one.", file=sys.stderr)
+        return 2
+    if args.fresh_reviewer and (args.base or args.from_ref is not None
+                                or args.pick or args.index or args.full
+                                or args.summaries
+                                or args.include_uncommitted):
+        print("error: --fresh-reviewer orients on the whole "
+              "project as it stands; it takes no commit range or "
+              "packet shape -- drop --base/--from/--pick/--index/"
+              "--full/--summaries/--include-uncommitted.",
+              file=sys.stderr)
         return 2
     selectors = sum([bool(args.base), args.from_ref is not None,
                      bool(args.pick)])
@@ -973,6 +1481,64 @@ def main(argv=None):
                 repo).stdout.strip()
     stack = load_stack(gitdir, repo)
 
+    if args.fresh_reviewer:
+        text, fnotes = assemble_fresh(
+            repo, os.path.basename(repo), branch, head, stack,
+            args.budget)
+        scan = scan_packet(text)
+        if scan is None:
+            print("Fresh reviewer packet REFUSED: the pattern "
+                  "scan could not vouch for it (cause named "
+                  "above). Nothing was written or copied.")
+            return 1
+        if scan:
+            print("Fresh reviewer packet REFUSED: the assembled "
+                  "packet contains pattern matches (named above). "
+                  "Nothing was written or copied.")
+            return 1
+        if args.out == "-":
+            sys.stdout.write(text)
+            out = "-"
+        elif args.out:
+            out = args.out
+            with open(out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        else:
+            review = ensure_review_dirs(repo)
+            stamp = datetime.now(timezone.utc).strftime(
+                "%Y%m%d-%H%M%S")
+            out = os.path.join(
+                review, "packets",
+                "packet-%s-fresh-%s.md" % (stamp, short(head)))
+            with open(out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        copied = copy_to_clipboard(text) if args.copy else False
+        print("Fresh reviewer packet ready: %s (%s chars)"
+              % (out if out != "-" else "stdout", f"{len(text):,}"))
+        print("It orients a cold reviewer on where the project "
+              "stands at %s; it is not a diff review."
+              % short(head))
+        for n in fnotes:
+            print("Note: %s" % n)
+        if stack:
+            print("The last review point did not move: the next "
+                  "packet still starts after %s (%s)."
+                  % (short(stack[-1]["sha"]),
+                     commit_line(repo, stack[-1]["sha"])))
+        else:
+            print("The last review point did not move: none is "
+                  "set, and this packet sets none.")
+        print("Next step: once the reviewer is oriented, set "
+              "the last review point to this commit with "
+              "`repo-kit packet --set-base HEAD` so subsequent "
+              "packets are deltas.")
+        if copied:
+            print("Clipboard: copied.")
+        elif args.copy:
+            print("Clipboard: not copied (no clipboard tool "
+                  "found) -- use the file.")
+        return 0
+
     if args.list_commits:
         text, _rows = selector_listing(repo)
         sys.stdout.write(text)
@@ -983,7 +1549,7 @@ def main(argv=None):
     if args.show_base:
         if stack:
             top = stack[-1]
-            print("Base review packet: the next packet starts "
+            print("Last review point: the next packet starts "
                   "after this commit:")
             print("  %s  %s"
                   % (short(top["sha"]), commit_line(repo, top["sha"])))
@@ -998,12 +1564,12 @@ def main(argv=None):
                   "already reviewed. Change it with --set-base, "
                   "inspect the whole memory with --history.")
         elif os.path.exists(state_path):
-            print("The base review packet was cleared (--reset): "
+            print("The last review point was cleared (--reset): "
                   "the next packet covers only the most recent "
                   "commit (HEAD~1), or the range --base/--from "
                   "names.")
         else:
-            print("No base review packet is set yet — no packet "
+            print("No last review point is set yet — no packet "
                   "has been recorded for this repo, so there is "
                   "nothing for a 'since the last packet' range to "
                   "start from.")
@@ -1019,21 +1585,21 @@ def main(argv=None):
                     "HEAD"], repo)
             if p.returncode != 0:
                 print("error: that commit is not an ancestor of "
-                      "HEAD (history was rewritten?) — the base "
-                      "must be a commit this branch already "
-                      "contains.", file=sys.stderr)
+                      "HEAD (history was rewritten?) — the last "
+                      "review point must be a commit this branch "
+                      "already contains.", file=sys.stderr)
                 return 2
         save_stack(gitdir, [{
             "sha": sha, "packet": None,
             "ts": datetime.now(timezone.utc).strftime(
                 "%Y-%m-%dT%H:%M:%SZ")}])
-        print("Base review packet set: the next packet starts "
+        print("Last review point set: the next packet starts "
               "after")
         print("  %s  %s" % (short(sha), commit_line(repo, sha)))
         print("The memory lives in %s (inside .git — never "
               "committed)." % state_path)
         print("Next step: run `repo-kit packet` to build the "
-              "packet since this base.")
+              "packet since this point.")
         return 0
 
     if args.expand is not None:
@@ -1164,10 +1730,10 @@ def main(argv=None):
         args.base = resolve_selector(repo, args.from_ref)
 
     if not args.base and not stack and not os.path.exists(state_path):
-        # No base review packet was ever set and no state file
+        # No last review point was ever set and no state file
         # exists: refuse in plain language rather than silently
         # covering only the last commit (ns-27).
-        print("No base review packet is set yet — there is no "
+        print("No last review point is set yet — there is no "
               "last packet for this packet to start after, and "
               "guessing would silently cover only the most "
               "recent commit.", file=sys.stderr)
@@ -1177,7 +1743,7 @@ def main(argv=None):
         print("  repo-kit packet --from N          (a number "
               "from --list-commits)", file=sys.stderr)
         print("  repo-kit packet --set-base N      (record the "
-              "base now; future packets start there)",
+              "last review point now; future packets start there)",
               file=sys.stderr)
         print("  repo-kit packet --base REF        (the "
               "power-user path)", file=sys.stderr)
@@ -1188,7 +1754,7 @@ def main(argv=None):
                 if args.include_uncommitted else "")
 
     if base == head and not unc_diff.strip():
-        print("Nothing new since the last review packet. "
+        print("Nothing new since the last review point. "
               "(--rollback N to re-cover a previous range, --reset to "
               "forget the memory, --base REF for a custom range)")
         return 0
