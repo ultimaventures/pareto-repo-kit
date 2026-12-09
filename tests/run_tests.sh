@@ -3628,17 +3628,31 @@ PYEOF
   expect_grep "map refresh: self-gate runs the unit from the tooling checkout" "$SRC/.github/workflows/self-gate.yml" ".repo-tooling/tools/map_refresh.py"
   local C4="$WORK/pincopy4"; mkdir -p "$C4"
   cp -r "$SRC"/. "$C4"/ 2>/dev/null; rm -rf "$C4/.git" "$C4/review" "$C4/tools/__pycache__"
+  # Derive the ref to drift from the copied template —
+  # never hardcode the current release. (The hardcoded
+  # v0.5.0 literal went stale when the 0.5.1 close-out
+  # bumped the template: the plant's assert failed
+  # unchecked, no drift was planted, and the case failed
+  # downstream as an rc mismatch — CI, 2026-12-08.) The
+  # pattern is the one check_pins itself reads.
   python3 - "$C4/templates/workflows/gate.yml" <<'PYEOF'
-import sys
+import re, sys
 p = sys.argv[1]
 text = open(p).read()
-old = "repository: ultimaventures/pareto-repo-kit\n          ref: v0.5.0"
-assert old in text
-open(p, "w").write(text.replace(old, old.replace("v0.5.0", "v0.0.0")))
+pat = re.compile(r"(repository:\s*ultimaventures/pareto-repo-kit\s*\n"
+                 r"\s*ref:\s*)(v[\d.]+)")
+assert pat.search(text), "map-refresh tooling ref not found"
+open(p, "w").write(pat.sub(r"\g<1>v0.0.0", text, count=1))
 PYEOF
+  if grep -q "ref: v0.0.0" "$C4/templates/workflows/gate.yml"; then
+    ok "map refresh: the drift plant landed"
+  else bad "map refresh: the drift plant landed"; fi
   python3 "$C4/tools/check_pins.py" >"$OUT" 2>&1
   expect_rc 1 "map refresh: a drifted map-refresh ref is caught" $?
-  expect_grep "map refresh: the drift failure names the map-refresh ref" "$OUT" "map-refresh tooling ref (gate caller template)"
+  # The FAIL form, not the bare label: check_pins prints
+  # the label on success too, so the bare-label grep
+  # passed vacuously when no drift was planted.
+  expect_grep "map refresh: the drift failure names the map-refresh ref" "$OUT" "FAIL - map-refresh tooling ref (gate caller template)"
 }
 
 section_coderabbit() {
@@ -4051,7 +4065,13 @@ PYEOF
     expect_grep "advisory: the stored listing shows hygiene advisory" "$OUT" "hygiene: ADVISORY"
     ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
     expect_rc 0 "advisory: a push failing only an advisory check proceeds" $?
-    expect_grep "advisory: the check still ran and reported its finding" "$OUT" "conflict marker"
+    # The finding's wording belongs to whichever hygiene
+    # driver ran (primary: "Merge conflict string ...";
+    # fallback: "... merge-conflict marker."); both print
+    # the fixture's path, so assert on that. (The old
+    # "conflict marker" expectation only matched the
+    # fallback driver — CI runs the primary. 2026-12-08.)
+    expect_grep "advisory: the check still ran and reported its finding" "$OUT" "conflicted.txt"
     expect_grep "advisory: the dispatcher names the advisory outcome" "$OUT" "check advisory: 30-file-hygiene.sh failed (exit 1)"
     expect_grep "advisory: the report records advisory-with-findings" "$OUT" "hygiene: advisory-with-findings"
     stamp_facts
