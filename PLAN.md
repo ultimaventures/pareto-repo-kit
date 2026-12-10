@@ -2937,8 +2937,9 @@ commit as the work itself**:
   independent/grounded signal. Fan-out
   gains are substantially purchased compute
   (~15x tokens, research tasks not code).
-  Compaction and codebase maps: mechanis-
-  tically justified, directly unmeasured.
+  Compaction and codebase maps:
+  mechanistically justified, directly
+  unmeasured.
   PACK CONSEQUENCES (for ns-36/ns-40
   design): ship the checklist, not the
   ceremony (one-page testable acceptance
@@ -4296,3 +4297,28 @@ removed from this list in the same commit.
   local core and add per-platform provision backends + CI templates
   (GitLab: protected branches/approval rules, CI/CD variables,
   GitLab CI YAML, Pages jobs) — moderate, not a rewrite
+  RUN-3 ADDENDUM (2026-12-09): the
+  squashed PR passed tests (1242/0/2)
+  and gate/gate; this-prs-gate ran all
+  eleven tiers end-to-end for the first
+  time and failed only at typos — 76
+  findings, every one of them the
+  kit's own repo lacking a typos
+  config: legitimate vocabulary
+  (unparseable, certifi), one word
+  split across a line break (since
+  rejoined), and the suite's own
+  deliberate misspelling fixtures.
+  Follow-up #3 adds _typos.toml
+  (extend-words for the vocabulary,
+  extend-exclude for tests/run_tests.sh)
+  — the round shipped a blocking
+  spell-check tier without dogfooding
+  a config for the kit's own repo.
+  Also recorded for a future round:
+  the suite's extend-exclude case is
+  stub-proved only — the real engine,
+  handed the tier's absolute target
+  paths, needs **-prefixed globs to
+  match at all. A real-engine
+  exclusion case is owed.

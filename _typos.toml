@@ -1,0 +1,24 @@
+# This repo's own spell-check configuration, read by the
+# typos tier (tools/typos_check.py) when it scans this
+# repo. Two narrow kinds of entry:
+#
+# - extend-words blesses vocabulary the dictionary does
+#   not know: "unparseable" is the engines' ordinary word
+#   for input that cannot be parsed, and "certifi" is the
+#   Python package of that name.
+# - tests/run_tests.sh is excluded outright (the
+#   ** glob form is load-bearing: the tier hands the
+#   engine absolute paths, so a plain relative glob
+#   never matches). The suite
+#   carries the typos tier's own fixture corpus and is
+#   dense with deliberate misspellings (teh, recieve,
+#   adress) and near-miss data (custon) that exist to be
+#   caught. Spell-checking it checks the fixtures, not
+#   the prose.
+
+[default.extend-words]
+unparseable = "unparseable"
+certifi = "certifi"
+
+[files]
+extend-exclude = ["**/tests/run_tests.sh"]
