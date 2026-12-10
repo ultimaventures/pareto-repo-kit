@@ -910,7 +910,22 @@ def _cmd_defaults_offer(repo, args):
     detected = do.detect_languages(repo)
     cands, _cerr = do.adoption_candidates(repo)
     print(f"repo-kit setup — project defaults for {repo}")
-    print("Languages (detected from the repo's marker files):")
+    # The detected set is stated on its own line, BEFORE
+    # the full menu: the old heading ("Languages (detected
+    # from the repo's marker files):") over the unmarked
+    # five-language menu read as "it detected everything"
+    # on a repo where nothing was detected (owner,
+    # self-install test 2026-12-08).
+    print("Languages:")
+    if detected:
+        print("  Detected from the repo's marker files: "
+              + ", ".join(
+                  f"{do.LANGUAGE_NAMES[lang]} "
+                  f"({detected[lang]})"
+                  for lang in do.LANGUAGES
+                  if lang in detected))
+    else:
+        print("  None detected from the repo's marker files.")
     for lang in do.LANGUAGES:
         marks = []
         if lang in detected:
@@ -1226,6 +1241,12 @@ ENV_TOOLS = [
      "duplication measurement (report-first)"),
     ("lizard", ["lizard", "--version"],
      "complexity + coverage join (report-first)"),
+    ("opengrep", ["opengrep", "--version"],
+     "SAST / dangerous-sink scan (report-first)"),
+    ("hadolint", ["hadolint", "--version"],
+     "Dockerfile linting"),
+    ("typos", ["typos", "--version"],
+     "spell checking (changed text + filenames)"),
     ("zizmor", ["zizmor", "--version"], "Actions workflow security lint"),
     ("actionlint", ["actionlint", "--version"], "Actions workflow lint"),
     ("check-merge-conflict", ["check-merge-conflict", "--help"],
@@ -2290,10 +2311,13 @@ CHECK_NAMES = {
     "osv-scanner": "60-osv-scanner.sh",
     "duplication": "70-duplication.sh",
     "complexity": "80-complexity.sh",
+    "sast": "90-sast.sh",
+    "hadolint": "91-hadolint.sh",
+    "typos": "92-typos.sh",
 }
 CANONICAL_CHECKS = ["patterns", "gitleaks", "hygiene", "shellcheck",
                     "repo-checks", "osv-scanner", "duplication",
-                    "complexity"]
+                    "complexity", "sast", "hadolint", "typos"]
 
 
 def _canon_check(name):
@@ -2329,8 +2353,9 @@ def _disabled_checks(repo):
 # report-first tier has nothing to downgrade, and promoting
 # one to blocking is out of scope.
 BLOCKING_CHECKS = ["patterns", "gitleaks", "hygiene",
-                   "shellcheck", "repo-checks", "osv-scanner"]
-REPORT_FIRST_CHECKS = ["duplication", "complexity"]
+                   "shellcheck", "repo-checks", "osv-scanner",
+                   "hadolint", "typos"]
+REPORT_FIRST_CHECKS = ["duplication", "complexity", "sast"]
 # The secrets checks: downgrading one earns the caution line
 # at the moment of choice in cmd_checks.
 SECRETS_CHECKS = ["patterns", "gitleaks"]
@@ -2426,7 +2451,7 @@ def cmd_checks(tooling, repo, args):
     the push, and the downgrade is recorded in the gate
     report and verification stamp whenever it takes effect
     (advisory-with-findings). Advisory is downgrade-only: the
-    report-first tiers (duplication, complexity) already
+    report-first tiers (duplication, complexity, sast) already
     never block, so neither flag changes them. A check that
     is both off and advisory does not run — off wins. The
     hook honors both lists only in voluntary installs — an
@@ -3180,7 +3205,7 @@ def _args_checks(sp, dt):
     sp.add_argument("--off", action="append", default=[],
                     help="disable a check for this repo (patterns, "
                          "gitleaks, hygiene, shellcheck, repo-checks, "
-                         "osv-scanner, duplication, complexity)")
+                         "osv-scanner, duplication, complexity, sast, hadolint, typos)")
     sp.add_argument("--on", action="append", default=[],
                     help="re-enable a check for this repo")
     sp.add_argument("--advisory", action="append", default=[],

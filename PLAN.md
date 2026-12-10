@@ -435,6 +435,74 @@ commit as the work itself**:
   capability is absorbed natively — ns-20's risk table,
   path-filtered check selection in provisioned CI, and the
   ns-24 report as the merge-readiness summary.
+  BUILT (2026-12-08, ns-47 next round, pipeline
+  trial): SPIKE (owner tool-evaluation rule; report
+  in the round's working papers): Semgrep's own
+  rules are NOT vendored — the Semgrep Rules License
+  v1.0 (2024-12-13) forbids distributing them or
+  offering them as a service, which kills rule
+  vendoring for a commercializable kit; Opengrep's
+  rules repo is an archived snapshot under LGPL +
+  Commons Clause, also not vendored. Engine chosen:
+  OPENGREP 1.33.1 (consortium governance, restored
+  cross-function taint Semgrep moved behind its paid
+  platform, single signed binary, no registry at
+  runtime), pinned in tools/dependencies.txt with
+  both sha256s (amd64 verified against the downloaded
+  binary). Bandit rejected as the tier (Python-only,
+  no taint) — its sink catalog informed the rules.
+  The kit authors its own small ruleset
+  (tools/sast-rules/: Python eval / pickle.loads /
+  subprocess shell=True / yaml.load; JS eval /
+  child_process exec), MergeGuard-scoped; the
+  removed-authorization-check detection is NOT
+  native to any finalist (needs guard-presence rules
+  on both range sides compared in the report layer)
+  — recorded as future work, not silently dropped.
+  Shape: tools/sast_check.py + tools/checks/90-sast.sh,
+  REPORT-FIRST (findings print as an attention list,
+  never block; the tier failing to RUN fails closed),
+  committed-range blobs only, applicability first,
+  missing engine = coverage-gap path in personal
+  mode / fail-closed in agent mode + security
+  profile. `sast` is the NINTH canonical check
+  (CANONICAL_CHECKS 8 -> 9 in install/repo-kit and
+  tools/gate_report.py; three pre-existing report
+  cases still pin "all eight" in their hand-fed
+  records — flagged for the review packet, not
+  edited). PIPELINE-TRIAL METRICS: test-writer wrote
+  65 assertions (~17 scenarios) BEFORE implementation
+  (pre-implementation run: 11 pass / 52 fail / 2
+  skip); the builder's first complete implementation
+  passed 63 / 0 / 2 — committed-case catches at
+  first-complete = 0. The stage still earned its
+  keep at the engine boundary: with the REAL
+  opengrep on PATH, the test-writer's real-engine
+  cases failed 3 — the pinned invocation carried a
+  Semgrep-ism (--metrics=off) that Opengrep rejects
+  as an unknown option (it removed metrics entirely).
+  Coordinator adjudication (1157d5b): flag dropped,
+  the one stub-argv assertion amended with the
+  reason recorded; a stub cannot catch an
+  engine-contract error, a real-engine case can.
+  Builder's real-engine smoke also caught 2 rule
+  schema bugs (pattern-not-either invalid; check_id
+  namespacing) fixed during the build. Held-back
+  grading set (3 cases / 9 assertions: committed-bad/
+  working-clean, agent-mode repo-ignore refusal,
+  errors[]-with-exit-0 fail-closed): ALL PASS against
+  the finished build. Builder-added cases: 8, all
+  pass. Verification: sast + sastbuilder sections
+  71/0/2 with the stub engine, 74/0/1 with the real
+  engine; full suite WITH opengrep provisioned:
+  826/22/9 — the 22 exactly this worktree's baseline
+  failure set (sandbox hook family + the map-refresh
+  drift case); without the engine on PATH one extra
+  failure appears (report: a clean push through the
+  dispatcher passes) because the tier correctly fails
+  closed as a coverage gap — environment provisioning,
+  resolved by installing the pinned engine, same
+  species as the lizard cases. check_pins exit 0.
 - [ ] ns-19 · PROPOSAL (logged 2026-11-29 at the owner's
   direction; NO build authorized): self-modification
   escalation check. Source: the Claude Code team's published
@@ -462,6 +530,30 @@ commit as the work itself**:
   human's — compiled into the CODEOWNERS file and the
   ruleset settings provision already manages. Default off;
   personal mode unaffected (provision is opt-in by design).
+  DESIGN (2026-12-08, ns-47 next round; design
+  only, NO build — a build needs an owner ruling):
+  the deterministic form is a path-glob table in
+  the repo config: listed paths require ONE human
+  approver, a starred subset requires TWO; an
+  agent's approval never counts as a human's.
+  Compilation targets are the two surfaces
+  provision already manages: CODEOWNERS (per-path
+  owner lines) and the ruleset's approval settings.
+  THE OPEN PROBLEM the design surfaces: GitHub
+  rulesets set ONE required-approval count per
+  ruleset, not per path, and CODEOWNERS assigns
+  owners per path but the approval count is still
+  ruleset-global — so "two approvers for the
+  starred subset only" is only approximable today
+  (two stacked rulesets with path conditions is
+  the candidate shape; unverified against the
+  ruleset path-condition semantics). DECISION
+  queued for the owner: (a) stacked-rulesets
+  approximation, built and verified against a
+  live repo; (b) v1 ships one-approver-per-listed-
+  path only, two-approver subset deferred; (c)
+  drop. Default remains off either way; personal
+  mode unaffected (provision is opt-in).
 - [ ] ns-21 · PROPOSAL (logged 2026-11-29 at the owner's
   direction; NO build authorized): a deterministic
   quality-metrics gate tier — CRAP score, duplication, and
@@ -1668,6 +1760,44 @@ commit as the work itself**:
   (other users installing repo-kit) the App is the right
   shape; for the owner personally, a fine-grained PAT
   scoped to selected repos gets most of the benefit.
+  DEC-1 SETUP SHAPE (design record, 2026-12-08; NOT a
+  build authorization): dec-1 is RESOLVED (owner,
+  2026-12-08) — GitHub projects use a GitHub App as
+  the agent identity, for the owner as for the
+  product; the fine-grained-PAT personal alternative
+  above is superseded for the owner's own use. How
+  the App gets set up: a GitHub App cannot ship
+  inside a repo — it is registered by the account
+  owner on GitHub — so repo-kit setup uses the
+  GitHub App Manifest flow: setup generates the
+  manifest with the exact permission sets, the owner
+  performs the create/install clicks (only the
+  account owner can), setup receives the credentials
+  back and hands the private key to the devbox
+  supervisor's keeping, never to the agents. This is
+  the CodeRabbit-shaped install moment, except the
+  App is the user's own — no vendor service sits in
+  the loop. The devbox supervisor is the minter: it
+  holds the App key(s) and mints 1-hour installation
+  tokens per agent session, narrowed at mint time to
+  the role's subset (panel: read-only; reviewer:
+  comments; builder: contents + PR write) and to the
+  session's repo. Agents only ever hold a minted
+  token. OPEN SUB-QUESTION (builder recommendation,
+  NOT ruled): two Apps — a comments-only Reviewer App
+  whose registration never includes contents write,
+  plus a Builder App — vs one App narrowed at mint
+  time. Recommendation: two. The reviewer/publisher
+  side faces untrusted content (the prompt-injection
+  surface recorded above), so its credential should
+  be incapable of pushing code by construction, not
+  by minting policy; and the two keys live in
+  different environments (reviewer minting in CI,
+  builder minting in devbox). Awaiting owner
+  confirmation. The ruling itself lands as
+  ADR-012 (agent machine identity); dec-1 was
+  removed from the open list in the same commit,
+  per the ADR-FORMAT rule.
   PR-AGENT (checked against current sources 2026-12-01):
   open-source (Apache-2.0, orig. Qodo/CodiumAI, now
   community-owned, ~11.5k stars) PR reviewer —
@@ -2807,8 +2937,9 @@ commit as the work itself**:
   independent/grounded signal. Fan-out
   gains are substantially purchased compute
   (~15x tokens, research tasks not code).
-  Compaction and codebase maps: mechanis-
-  tically justified, directly unmeasured.
+  Compaction and codebase maps:
+  mechanistically justified, directly
+  unmeasured.
   PACK CONSEQUENCES (for ns-36/ns-40
   design): ship the checklist, not the
   ceremony (one-page testable acceptance
@@ -3582,17 +3713,579 @@ commit as the work itself**:
   both rounds, the PRs, and the v0.5.1 tag
   (finish-release) remain owner-side steps.
 
+- [ ] ns-46 · PROPOSAL (owner direction, 2026-12-08):
+  ONE AGENTIC-LLM ENDPOINT HOOKUP for the kit. Every
+  agentic consumer in the kit needs an LLM endpoint;
+  today each would grow its own provider research, key
+  handling, and config. The direction: setup offers ONE
+  free, low-friction default in the OpenCode Zen mould —
+  the user creates one free account, generates one key,
+  and repo-kit setup stores that one endpoint + key once.
+  EVERY agentic consumer then wires to that single
+  configured endpoint: PR-Agent provisioning (ns-23),
+  the ns-30 agentic review module, and generated
+  project-state BLUF / digest text (the ns-31 digest
+  discipline's generated summaries). Power users can
+  override the endpoint PER FUNCTION — a stronger model
+  for review, a weaker/cheaper one for summaries — the
+  swappable-components rule: the brokered default is a
+  default, never a lock-in. Design questions this raises
+  (endpoint storage shape, per-function override keys,
+  what setup asks vs detects, how a consumer declares
+  "needs an endpoint") are worked in the ns-23 spike
+  first; anything that blocks there is queued as an
+  owner DECISION, not decided by a builder. NO build of
+  this item in the next-round pass beyond this record
+  and the design questions the ns-23 spike surfaces.
+- [x] ns-47 · NEXT ROUND (owner directive, 2026-12-08,
+  autonomous day run): worktree repo-tooling-next,
+  branch next-round, based on the v0.5.1 final head
+  (6910895); the main staging and v051 worktrees are
+  frozen deliverables and are not touched. Work order,
+  from the named deferrals in the owner's reviewed order
+  of consequence: ns-18 SAST / regression detectors
+  (spike first under the tool-evaluation rule; build
+  under the pipeline trial if a clear winner emerges);
+  hadolint + typos (ns-26 candidates; abbreviated spike,
+  reputation/CVE still required); Trivy image/IaC tier
+  (spike; build only if decision-free in the dispatcher
+  shape); ns-23 PR-Agent (spike + design against ns-46;
+  build only decision-free parts); then, only if the
+  above are done or decision-blocked: ns-19, ns-20
+  design, mutation scoring spike. PIPELINE TRIAL
+  (owner-approved experiment, this round): for each
+  build item, a dedicated test-writer agent (NOT the
+  builder) writes acceptance suite cases FIRST from the
+  item's PLAN entry + public interfaces only, committed
+  separately before any implementation; a different
+  builder agent implements against them and may NOT
+  edit the test-writer's cases (an edit is a defect; it
+  may add its own cases under clearly separate names);
+  the coordinator holds back 2-3 of the test-writer's
+  sharpest cases before the builder starts and runs
+  them after the build as the grading set. CATCH
+  METRICS are recorded per item in this entry: cases
+  written, failures against the builder's first complete
+  implementation (the catch count), held-back results,
+  builder-added cases. The trial is judged on catches.
+  Baseline at 6910895: suite 753/21/8 (the 21 the
+  sandbox hook family), check_pins exit 0. (That
+  baseline was the 051 worktree's run; THIS worktree's
+  own baseline failure set, recorded at ns-18 in this
+  same round, was 22 — the 21 hook family plus the
+  map-refresh drift case. The conflation is corrected
+  in the FIX PASS record at the end of this entry.) This round
+  does NOT bump VERSION or pins (close-out, after
+  review). PROGRESS: ns-46 logged. ns-18 BUILT + verified
+  (see the ns-18 entry for the spike outcome, the
+  build record, and the pipeline-trial catch
+  metrics). Trivy: spike complete — IaC-misconfig
+  half fits offline (Rego checks embedded in the
+  binary), image-vulnerability half does NOT (needs
+  a ~140 MB DB rebuilt every 6h); 8 scope decisions
+  (D1-D8) queued in this round's decision list, so
+  Trivy is DECISION-BLOCKED this round; the spike
+  also corrected the incident record (poisoned
+  versions are 0.69.4 AND the Docker Hub-only
+  0.69.5/0.69.6; pin floor 0.71.1 per
+  CVE-2026-55092). ns-23: spike + design complete —
+  PR-Agent is community-owned (MIT, v0.49.0) and
+  LiteLLM accepts OpenAI-compatible endpoints, but
+  endpoint+key are host-only (repo config cannot
+  set them); ns-46 CORRECTION from the spike: the
+  OpenCode Zen FREE tier is not usable from
+  non-OpenCode clients (403 FreeTierError; the
+  workarounds are fingerprint-spoofing proxies,
+  rejected under the honest-claims rule) — the
+  one-broker shape survives, the default model
+  becomes a paid-but-cheap Zen model unless the
+  owner rules otherwise (DECISION D1, blocking for
+  ns-23's build; decision-free parts identified in
+  the spike). ns-26 (hadolint + typos) BUILT + verified:
+  hadolint 2.16.1 and typos 1.53.0 pinned with
+  verified sha256s (hadolint from its release
+  checksums file, binary run; typos from GitHub
+  asset digests, binary run); wrappers
+  91-hadolint.sh / 92-typos.sh, both BLOCKING
+  tiers over committed-range blobs, applicability
+  first, coverage-gap matrix like the other
+  tiers; canonical checks 9 -> 11. PIPELINE-
+  TRIAL METRICS: test-writer 148 assertions
+  (pre-implementation 27/111/2); builder's first
+  complete implementation 138/0/2 — committed-case
+  catches 0 again. THE TRIAL'S HEADLINE CATCH
+  came from the held-back set: 1 of 3 held-back
+  cases FAILED against the finished build —
+  in agent mode the typos tier honoured a repo-
+  committed _typos.toml blessing, because the
+  config file was extracted as a scan TARGET
+  (it is itself a changed text file) and the
+  engine discovered it in the extraction root;
+  the agent could bless its own typos. Root-
+  caused and fixed (8a1877f: in agent mode,
+  config-named files are never extracted under
+  a discoverable name), regression cases added
+  (9 assertions; proven to fail with the fix
+  stashed), held-back case re-run green.
+  Hadolint verified NOT to share the bug (its
+  config is never a scan target). Full suite
+  with all engines provisioned: the failure set
+  is this worktree's baseline 22 (the 21-case
+  sandbox hook family + the map-refresh drift
+  case; named in full in the FIX PASS record).
+  MUTATION SCORING: spike complete (ns-21
+  family) — mutmut recommended as a CI-only,
+  report-first, changed-functions-only tier,
+  gated on a one-run prototype against this
+  repo (proceed only if changed-only <= ~5 CI
+  minutes and >= ~50% of survivors actionable);
+  Cosmic Ray dropped (dominated; mutates the
+  measured tree on disk); StrykerJS deferred
+  by name for a future JS/TS tier (pin floor
+  8.6.1 — CVE-2024-57085 fixed there; dashboard
+  reporter never default-on). No build this
+  round; adoption is an owner-visible spike
+  outcome, not a builder decision. ns-19 in
+  flight under the trial. Remaining entries
+  ns-19 BUILT + verified (pipeline trial):
+  test-writer 81 assertions (pre-implementation
+  13/67/1); builder's first complete run 80/0/1 —
+  committed-case catches 0 for the third item
+  running. Shape: tools/self_modification.py
+  (range path classification over committed
+  blobs; deletions count; exit 0/1/2), a
+  dispatcher step in hooks/pre-push (NOT a 12th
+  canonical check — canonical stays 11), stamp
+  gains self_modification + self_modification_
+  paths alongside the check records, report
+  attention carries the escalation lines.
+  Personal mode: escalation printed, push
+  proceeds. Agent mode: push BLOCKED, and the
+  one-push override neither bypasses nor is
+  consumed by the block (non-consumption pinned
+  by a suite case in the FIX PASS below — it
+  holds by construction: the block exists only
+  in agent mode, where the pattern tier never
+  honours the allowance). Full suite, all
+  engines provisioned: 1092/22/11 — the 22 are
+  this worktree's baseline failure set (21 hook
+  family + the map-refresh drift case; named in
+  the FIX PASS record). Held-back
+  grading for ns-19: the grading file was lost
+  when /tmp was wiped mid-round (the spike
+  reports went with it; their substance is
+  recorded here and in the round report). The
+  three held-back scenarios (workflow deletion,
+  both-direction committed-vs-working scoping,
+  agent override non-bypass) are ALSO pinned
+  by committed cases in the section, all green,
+  so the loss is duplication, not coverage.
+  ROUND STATE: everything buildable without
+  the owner is built (ns-18, ns-26 pair, ns-19);
+  Trivy and ns-23 are decision-blocked (queues
+  below); ns-20 is design-only with its ruling
+  queued; mutation is a spike outcome. Next:
+  the round packet (base 6910895) and the
+  review loop. OWNER-SURFACED FIX (2026-12-08,
+  from the owner's first self-install of the
+  0.5.1 front door on the kit's own repo): the
+  setup language step's heading claimed
+  detection over the full five-language menu,
+  which read as "it detected every language" on
+  a repo where nothing was detected. Fixed
+  (7d76436): the step prints "Languages:" and,
+  before the menu, either the detected
+  languages with their evidence or "None
+  detected from the repo's marker files."
+  Detection logic unchanged; 4 suite
+  assertions pin both renderings.
+  DECISIONS QUEUED FOR THE OWNER
+  (none decided by builders): (1) ns-46/ns-23
+  D1 — the endpoint broker's default: Zen
+  paid-but-cheap default model (spike
+  recommendation; free tier is OpenCode-client-
+  only), vs another free-default provider, vs
+  no default (bring-your-own only). (2) Trivy
+  D1-D8, headline: image scope = misconfig-
+  only / +vuln-with-supervisor-DB-cache /
+  CI-only; IaC on by default vs opt-in; pin
+  floor 0.71.1 + Sigstore verification bar.
+  (3) ns-20: stacked-rulesets approximation
+  vs one-approver v1 vs drop. (4) ns-23's
+  remaining design decisions (secret name /
+  scopes / local-scope shape) — worked from
+  the spike once D1 lands. (5) Mutation:
+  adopt mutmut CI-only tier behind the
+  prototype gate, or leave as spike.
+  FIX PASS (2026-12-08, primary review of
+  6910895..46675d9: needs fixes — 5 major, 3
+  minor, 3 nits. Disposition written before any
+  change: review/feedback/2026-12-08-ns47-
+  disposition-primary.md). Outcomes:
+  (1) MAJOR, typos pyproject.toml channel —
+  ACCEPTED, premise verified against real typos
+  1.53.0 (a [tool.typos] blessing in a changed
+  pyproject.toml suppressed findings in agent
+  mode): pyproject.toml joins the typos tier's
+  repo-config names (agent mode never extracts
+  it, even as a scan target; personal mode
+  extracts and honours it) and self_mod's
+  check-configuration names.
+  (2) MAJOR, ns-19 prefixes — ACCEPTED, fix
+  option (a): hooks//tools//install//tests/
+  classify only when the pushed repo is
+  recognisably the tooling repo (BOTH markers,
+  install/repo-kit + hooks/pre-push, in the
+  range's tip or base tree); universal sets
+  unchanged in every repo. Existing selfmod
+  fixtures re-fixtured to carry the markers.
+  (3) MAJOR, suite framing + stale map —
+  ACCEPTED and corrected above: the round's
+  "baseline" was the 051 worktree's run; this
+  worktree's failure set was 22 all along (21
+  hook family + the map-refresh drift case),
+  name-identical at round end and re-verified
+  first-hand in this pass (pre-fix run:
+  1097/22/11, same sets). The 11 round-final
+  skips, named: preface foreign-hook cases;
+  defaults decline-persisted / decline /
+  push-prompt cases; the --off cases of osv,
+  duplication, complexity, advisory
+  (config-persistent), sast, hadolint, typos —
+  the last three are the new tiers' additions,
+  same sandbox species. The two v0.5.1 CI
+  harness fixes (map-refresh derive-don't-
+  hardcode + plant-landed assertion + FAIL-form
+  sibling grep; advisory grep on the fixture
+  filename both drivers print) are reconciled
+  into this branch here — the map-refresh case
+  was the inherited 22nd failure. The committed
+  codebase map (stale at ef22c4a, none of the
+  round's new files) is regenerated at this
+  pass's head and committed on its own.
+  (4) MAJOR, override non-consumption —
+  REBUTTED as a defect (the block is agent-mode
+  only; in agent mode ci_checks never honours
+  or consumes the allowance, so a blocked push
+  cannot have spent it), ACCEPTED as a pinning
+  gap: the suite now asserts the allowance file
+  survives the blocked push.
+  (5) MAJOR, ENV_TOOLS — ACCEPTED: hadolint +
+  typos entries added; a suite case asserts env
+  names every binary a canonical check needs.
+  (6) MINOR, hadolint subdir config — ACCEPTED
+  (premise verified against real hadolint
+  2.16.1: discovery is cwd-based; a subdirectory
+  config is not found from the extraction root):
+  the header promise is narrowed to the root
+  config; no case pinned the wider claim.
+  (7) MINOR, sast JS rule — ACCEPTED: the ESM
+  import forms (destructured + default) are
+  added and verified against real opengrep
+  1.33.1, including the other-module negative.
+  (8) MINOR, hand-fed "all eight" records —
+  ACCEPTED: section_report's three cases and
+  section_map's stamp case now feed and expect
+  all eleven. (9) NITS — ACCEPTED: _is_dockerfile
+  is case-insensitive throughout (one rule);
+  sast's all-over-limit branch says "nothing
+  was scanned"; the paperwork losses are
+  discharged by the process fixes below.
+  PIPELINE for the pass: a separate test-writer
+  wrote the findings 1/2/5 cases from the
+  finding texts only, committed before the
+  fixes (pre-fix: 21 of the new assertions
+  fail, all guards pass; source preserved at
+  review/fixpass-ns47/testwriter-cases.sh).
+  TRIAL JUDGEMENT repairs, adopted as standing
+  process from this pass on: (i) held-back sets
+  and spike reports live in the worktree's
+  review/held-back/ (durable, builder-invisible),
+  never /tmp; (ii) "first complete
+  implementation" is measured with real engines
+  provisioned; (iii) catches are reported by
+  source (committed / held-back / real-engine).
+  Metric correction, accepted: ns-18's
+  --metrics=off catch belongs to the
+  test-writer's real-engine cases (it surfaced
+  only once the real engine was provisioned,
+  after the stub-stage measurement), and the
+  round's committed-case framing is corrected
+  accordingly — the catches that landed this
+  round were the held-back set's (1) and the
+  real-engine cases', not the committed stub
+  stage's.
+  CI ENUMERATION (the review's not-established
+  item, investigated): the reusable gate
+  workflow does NOT enumerate the canonical
+  tiers (gitleaks + workflow lint + ci_checks
+  format/warnings only; no divergence from
+  this round). self-gate's this-prs-gate globs
+  tools/checks/*.sh, so the three new wrappers
+  DO run in CI — but the job installs none of
+  opengrep / hadolint / typos, so on an
+  applicable PR they would fail as unconfirmed
+  coverage gaps. CLOSE-OUT OBLIGATION: add the
+  three pinned, hash-verified install steps to
+  this-prs-gate with the round's release
+  (check_pins verifies the inline hashes when
+  they land), mirroring the v0.5 OSV precedent.
+  POST-FIX VERIFICATION (this pass, this
+  worktree, all engines provisioned): full
+  suite 1152/21/11 — the failure set is now
+  exactly the 21-case sandbox hook family,
+  named above (the map-refresh drift case is
+  fixed and no longer fails); the 11 skips are
+  the named set above, unchanged. Pre-fix the
+  same run was 1097/22/11. check_pins exit 0.
+  The fix packet (base 46675d9) goes to the
+  primary reviewer under the direct-return
+  arrangement; close-out (VERSION + pins) waits
+  for the confirmation, as does the this-prs-
+  gate install-steps obligation above.
+  FOLLOW-UP FIX (2026-12-08, the reviewer's
+  fix-pass verdict on 46675d9..767df3c): findings
+  1-9 all CLOSED; needs fixes narrowly — one
+  MINOR + one NIT, both introduced by the fix
+  pass itself. MINOR: the finding-2 marker
+  scoping made self_modification.classify()
+  return None for tooling-prefix paths unless
+  tooling=True, but gate_report.render_report
+  re-derived each dispatcher-forwarded path's
+  label with the plain call — a tooling-repo
+  push touching tools/x.py rendered its report
+  attention line with an EMPTY set label
+  ("tools/x.py () — mandatory human review")
+  while the dispatcher and the stamp were
+  correct. Fixed with the reviewer's option 1:
+  gate_report._selfmod_label falls back to
+  classify(path, tooling=True) when the plain
+  call returns None (safe: the dispatcher
+  forwards only paths it already classified as
+  matched, so the fallback can only label an
+  existing escalation, never invent one).
+  Pinned by a new dispatcher case in
+  section_selfmod: a marker-carrying repo
+  changing tools/x.py under the security
+  profile — the report attention line must
+  name "(gate tool)" and no empty label may
+  render; both assertions failed pre-fix and
+  pass post-fix. NIT: sast-rules/javascript.yml
+  — the ESM import branches covered double
+  quotes only and the namespace form was
+  unmatched; the destructured / default import
+  branches now cover both quote styles,
+  import * as $CP branches (both quote styles)
+  were added, and the rule comment was widened
+  to match the patterns exactly. Verified
+  against real opengrep 1.33.1: 9 positive
+  forms (require destructured / namespaced /
+  direct; import destructured / default /
+  namespace across both quote styles) each
+  match once; an exec bound from another
+  module, a local-module namespace import, and
+  spawn on a child_process binding each match
+  zero. POST-FIX VERIFICATION (this pass, this
+  worktree, all engines provisioned): full
+  suite 1156/21/11 — the failure set is exactly
+  the named 21-case sandbox hook family, zero
+  regressions (the fix-pass run was 1152/21/11;
+  the +4 are the new selfmod case's assertions,
+  all passing). check_pins exit 0. The
+  follow-up fix packet (base 767df3c) goes to
+  the primary reviewer; close-out (VERSION +
+  pins, plus the this-prs-gate install steps)
+  still waits for the confirmation.
+- [x] ns-48 · v0.6.0 ROUND CLOSE-OUT (2026-12-08):
+  the ns-47 round is REVIEWER-CLEAN — the primary
+  reviewer's verdict on the follow-up fix packet
+  (767df3c..b8ea814): findings 1-9 from the main
+  review, the fix-pass MINOR (gate_report label
+  fallback) and NIT (sast JS import forms), and
+  the earlier setup-heading delta all verified
+  closed; SAFE TO MERGE. Two of the closures
+  were builder corrections to the review itself,
+  accepted on the record (the suite-baseline
+  framing; the override non-consumption
+  rebuttal). ns-47 is marked complete above.
+  CLOSE-OUT CONTENTS: (1) the recorded
+  this-prs-gate obligation discharged WITH the
+  release, as the reviewer flagged (it is part
+  of the release, not a follow-up): pinned,
+  hash-verified install steps for opengrep
+  1.33.1, hadolint 2.16.1 and typos 1.53.0 added
+  to self-gate.yml's this-prs-gate job (7568524),
+  mirroring the v0.5 OSV precedent, and
+  check_pins now verifies the three inline
+  version + sha256 copies against
+  tools/dependencies.txt, like the other
+  self-gate tools. (2) VERSION 0.6.0 with ALL
+  pin copies paired in the same commit
+  (a07d034, RELEASING step 1): VERSION, the two
+  reusable workflows' tooling_ref defaults, the
+  two caller templates, the README pin examples
+  and both map-refresh tooling refs — 7 files,
+  9 lines, the same site list as the 0.5.1
+  close-out (1c03152). No new kit-version pin
+  sites were added this round: the three new
+  tools' versions live in dependencies.txt
+  (home), their wrappers' diagnostics, and the
+  new self-gate steps (check_pins-verified);
+  install/repo-kit's ENV_TOOLS probes carry no
+  version copies. check_pins exit 0. (3) the
+  codebase map regenerated at the close-out
+  head — the map commit is last and describes
+  this entry's commit, per the described-commit
+  rule. VERIFICATION: full suite 1156/21/11,
+  identical to the pre-close-out run — the
+  failure set is exactly the named 21-case
+  sandbox hook family (patterns x5, firstpush
+  x2, worktree x2, override x3, agent x3,
+  merges x1, fixpass x5), zero regressions;
+  zizmor (offline) on the edited self-gate
+  workflow reports no findings. DECISION QUEUE
+  CARRIED FORWARD UNTOUCHED — none ruled, none
+  decided by any pass in this round: ns-46 /
+  ns-23 D1 (the endpoint-broker default),
+  Trivy D1-D8 (headline: image scope; IaC
+  default vs opt-in; pin floor 0.71.1), ns-20's
+  shape (stacked-rulesets approximation vs
+  one-approver v1 vs drop), the ns-23 remainder
+  (after D1), and mutation adoption (mutmut
+  CI-only behind the prototype gate). RELEASE
+  STATE: no patch is cut yet — the v0.6.0
+  patch is cut only after v0.5.1 merges on the
+  owner's main, and its base is verified
+  against the owner's actual merged tree, not
+  staging (the 4ce183a/2e78aaa lesson: records
+  committed in staging after a patch cut
+  silently desync the next patch's base). The
+  owner's release flow then runs as for v0.5.1:
+  apply, PR, pre-tag the branch head,
+  squash-merge, finish-release, file the three
+  job logs.
+- [ ] ns-49 · DIRECTION (owner-approved
+  2026-12-08; decided as ADR-011): the two-layer
+  shape for agentic development, underpinning
+  ns-30 and informing ns-23's design when those
+  are built. JUDGMENT LAYER, convened before
+  anything is built (project start, round or
+  feature-set start, and again when a PR opens):
+  a panel of persona seats — each a role file,
+  stance plus checklist — reviews and argues; a
+  consolidator turns agreement into ledger
+  entries and disagreement into owner-gate
+  decisions; personas never instruct the
+  builder directly. BUILD LAYER, a fixed narrow
+  pipeline: the consolidated plan goes to a
+  planner/test-writer, which scopes the work
+  and writes acceptance tests the builder
+  cannot edit; one builder implements against
+  one consolidated instruction set; the
+  deterministic gate verifies; fix iterations
+  run builder / gate / reviewer findings only,
+  with no panel inside the loop. Standing
+  rules: a seat is kept or retired by its
+  per-round marginal unique catches (the
+  reviewer-economics rule), and agent/persona
+  definitions are harness-neutral artifacts
+  (role file plus handoff contract) with a thin
+  adapter per harness — OpenCode, Codex, cecli
+  — never harness-native. Current seats:
+  clean-room reviewer, ponytail (scope/waste),
+  devil's advocate (consequences), best-case
+  advocate (feasibility only), UX, security. A
+  plain-language summary lives at
+  dev-resources/how-a-round-gets-built.md. A
+  spike on additional design-table seats is
+  filed at review/spikes/2026-12-08-panel-
+  seats-spike.md (local-only); its roster
+  recommendations are the owner's to rule on
+  and are NOT decided seats. THIS ENTRY
+  AUTHORIZES NO BUILD: it is direction the
+  ns-30 / ns-23 designs inherit when the owner
+  authorizes them.
+  ADDENDUM (owner rulings, 2026-12-08): the
+  spike's roster recommendations are ruled on.
+  (1) ROSTER: the four additions are SEATED —
+  premise skeptic (full seat) and
+  maintainer/operator (full seat) join the
+  panel; customer/domain voice is SCOPED to
+  project start and major feature sets;
+  first-time contributor is SCOPED to project
+  start and setup/contributor-surface changes.
+  The panel stands at ten seats at full
+  strength. (2) SKIPPED SEATS, logged as
+  skipped with reasons and reactivation
+  conditions (a seat skipped for one project
+  may earn its seat on another):
+  data/measurement is skipped for repo-kit
+  (no user data or telemetry surface) and
+  REACTIVATES for projects with real data
+  collection — the owner's example is a South
+  Cliff Inn website project (visitor
+  conversion tracking, GDPR and
+  data-minimisation limits, collecting the
+  least data that still yields insight,
+  email-campaign success and revenue
+  attribution); for such projects the seat is
+  expected at the table. QA/test strategy is
+  skipped AS A SEAT — its question ("is this
+  plan testable, what's the verification
+  story") is folded into the planner/
+  test-writer handoff contract. Documentation
+  is skipped AS A SEAT — its checklist lines
+  are folded into the first-time contributor
+  and UX checklists. (3) PANEL GRADING RUBRIC
+  v1 (owner-directed; a starting point,
+  explicitly incomplete and revisable): the
+  panel is graded heavily from first use. Per
+  seat, per round, the consolidator's record
+  captures (a) unique catches (no other seat
+  raised it); (b) convergent catches (raised
+  with at least one other seat); (c) on
+  decisions that diverged and went to the
+  human, whether the human's ruling agreed
+  with the seat; (d) acted-on rate — unique
+  catches actually acted on (a seat whose
+  unique catches are never acted on is not
+  earning its seat even if often uniquely
+  right). Seat retention under ADR-011's
+  discipline is judged on this record, with
+  (d) as the value gate. (4) TIERED
+  CONVENING (owner direction; a design
+  requirement for the panel config, not a
+  build): three tiers — FULL panel (all ten
+  seats) at project start, major version
+  bumps (e.g. 1.x to 2.0), and comparably
+  large changes; MEDIUM panel for
+  minor/feature rounds (e.g. 1.1 to 1.2);
+  CORE panel (smallest standing set) for
+  patch rounds (e.g. 1.1.7 to 1.1.8) and
+  routine PR review. Convening triggers are
+  configurable; version-bump magnitude is the
+  default trigger, other thresholds
+  permitted. Scoped seats belong to the tiers
+  their scope names regardless of tier-size
+  logic. (5) HARNESS NOTE (factual
+  correction): Meta's Muse Code is a terminal
+  CLI running Muse models (Spark 1.3 default;
+  Ember; Wonder) and is therefore a
+  devbox-hostable harness lane for Muse
+  models — it has its own subscription plans
+  (separate from the Muse personal-agent
+  subscription) or Meta Model API billing.
+  This corrects the workshop's earlier
+  assumption that no self-hostable Muse-models
+  CLI exists; the Muse lane can run inside
+  devbox via Muse Code, or outside it via the
+  Muse agent, both under ADR-011's
+  artifact/adapter rule.
 ## Open decisions
 
 Tracked here until decided; a decision lands as an ADR in `adr/` and is
 removed from this list in the same commit.
 
-- [ ] dec-1 · Machine identity for agent pushes: a GitHub App (1-hour
-  installation tokens, distinct `app[bot]` actor) vs a dedicated machine
-  user account (simpler, long-lived credentials). Until one exists,
-  agents holding the owner's personal access token authenticate AS the
-  owner, so `repo-kit provision` Variant B (required approvals) is
-  unenforceable and Variant A semantics apply
 - [ ] dec-2 · Platform scope: GitHub-only, or GitHub/GitLab-agnostic?
   Logged 2026-11-17 as a curiosity, NOT a direction — do not build
   toward it unprompted. Inventory at logging time: the local core
@@ -3604,3 +4297,28 @@ removed from this list in the same commit.
   local core and add per-platform provision backends + CI templates
   (GitLab: protected branches/approval rules, CI/CD variables,
   GitLab CI YAML, Pages jobs) — moderate, not a rewrite
+  RUN-3 ADDENDUM (2026-12-09): the
+  squashed PR passed tests (1242/0/2)
+  and gate/gate; this-prs-gate ran all
+  eleven tiers end-to-end for the first
+  time and failed only at typos — 76
+  findings, every one of them the
+  kit's own repo lacking a typos
+  config: legitimate vocabulary
+  (unparseable, certifi), one word
+  split across a line break (since
+  rejoined), and the suite's own
+  deliberate misspelling fixtures.
+  Follow-up #3 adds _typos.toml
+  (extend-words for the vocabulary,
+  extend-exclude for tests/run_tests.sh)
+  — the round shipped a blocking
+  spell-check tier without dogfooding
+  a config for the kit's own repo.
+  Also recorded for a future round:
+  the suite's extend-exclude case is
+  stub-proved only — the real engine,
+  handed the tier's absolute target
+  paths, needs **-prefixed globs to
+  match at all. A real-engine
+  exclusion case is owed.

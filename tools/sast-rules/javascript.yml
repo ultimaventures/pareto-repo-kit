@@ -1,0 +1,82 @@
+# RepoKit's own SAST rules — JavaScript dangerous sinks
+# (ns-18). Authored and owned by repo-kit, in the shared
+# Semgrep/Opengrep rule format; see python.yml in this
+# directory for why the kit authors its rules instead of
+# vendoring anyone else's, and for the scope discipline
+# (a small set of high-impact sinks, kept tight).
+
+rules:
+  # eval() executes an arbitrary string as code. Data
+  # belongs in JSON.parse; behaviour belongs in real
+  # functions, not strings.
+  - id: repokit.javascript-eval
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      eval() executes a string as JavaScript code — a
+      dangerous sink for any value that is not a
+      compile-time constant. Use JSON.parse for data, or a
+      real function for behaviour.
+    pattern: eval(...)
+
+  # child_process.exec runs a command STRING through a
+  # shell: any interpolated value is command injection.
+  # The safe spellings are execFile/spawn with an argv
+  # array. The rule matches the exec the file actually
+  # bound from child_process, in the require forms
+  # (destructured, namespaced, or the direct
+  # require(...).exec(...) form) and the ESM import forms
+  # (destructured, default, or namespace import) — a
+  # same-named exec from some other module is not this
+  # sink.
+  - id: repokit.javascript-child-process-exec
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      child_process.exec runs a command string through a
+      shell — interpolated values become shell syntax
+      (command injection). Use execFile or spawn with an
+      argv array instead.
+    pattern-either:
+      - pattern: require("child_process").exec(...)
+      - pattern: require('child_process').exec(...)
+      - patterns:
+          - pattern-inside: |
+              const { exec } = require("child_process");
+              ...
+          - pattern: exec(...)
+      - patterns:
+          - pattern-inside: |
+              const $CP = require("child_process");
+              ...
+          - pattern: $CP.exec(...)
+      - patterns:
+          - pattern-inside: |
+              import { exec } from "child_process";
+              ...
+          - pattern: exec(...)
+      - patterns:
+          - pattern-inside: |
+              import { exec } from 'child_process';
+              ...
+          - pattern: exec(...)
+      - patterns:
+          - pattern-inside: |
+              import $CP from "child_process";
+              ...
+          - pattern: $CP.exec(...)
+      - patterns:
+          - pattern-inside: |
+              import $CP from 'child_process';
+              ...
+          - pattern: $CP.exec(...)
+      - patterns:
+          - pattern-inside: |
+              import * as $CP from "child_process";
+              ...
+          - pattern: $CP.exec(...)
+      - patterns:
+          - pattern-inside: |
+              import * as $CP from 'child_process';
+              ...
+          - pattern: $CP.exec(...)

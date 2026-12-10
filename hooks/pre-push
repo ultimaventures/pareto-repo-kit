@@ -55,6 +55,17 @@
 # repo's .git directory and are named only by variables set
 # here, after the agent-mode scrub.
 #
+# SELF-MODIFICATION (ns-19): separately from the checks,
+# this dispatcher also classifies every pushed range's paths
+# against the gate's own judging surface (workflows, gate and
+# check configuration, hooks/tools/install/tests) with
+# tools/self_modification.py. The escalation prints loudly in
+# both modes; personal-mode pushes proceed, agent-mode pushes
+# are BLOCKED — and a one-push override allowance does not
+# bypass the block. It is a dispatcher step, not a check: no
+# profile or disable list can switch it off, and the stamp
+# records it as fields of its own, never as a check record.
+#
 # CHECK PROFILES: the profile selects which checks run. Unset or
 # "full" = every executable check. "security" = only the checks
 # that stop secrets and personal patterns — 10-pattern-and-format.sh
@@ -202,10 +213,10 @@ if [ -n "$_raw_disabled" ]; then
     for _entry in $(printf '%s' "$DISABLED_NORM" | tr ',' ' '); do
       case "$_entry" in
         patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
-        osv-scanner|duplication|complexity| \
+        osv-scanner|duplication|complexity|sast|hadolint|typos| \
         10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
         40-shellcheck.sh|60-osv-scanner.sh|70-duplication.sh| \
-        80-complexity.sh) ;;
+        80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh) ;;
         *) echo "repo-tooling: unknown check name '$_entry' in" >&2
            echo "repokit.disabled-checks — ignored (see repo-kit checks)." >&2 ;;
       esac
@@ -241,10 +252,10 @@ if [ -n "$_raw_advisory" ]; then
     for _entry in $(printf '%s' "$ADVISORY_NORM" | tr ',' ' '); do
       case "$_entry" in
         patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
-        repo-checks|osv-scanner|duplication|complexity| \
+        repo-checks|osv-scanner|duplication|complexity|sast|hadolint|typos| \
         10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
         40-shellcheck.sh|50-repo-checks.sh|60-osv-scanner.sh| \
-        70-duplication.sh|80-complexity.sh) ;;
+        70-duplication.sh|80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh) ;;
         *) echo "repo-tooling: unknown check name '$_entry' in" >&2
            echo "repokit.advisory-checks — ignored (see repo-kit checks)." >&2 ;;
       esac
@@ -265,6 +276,9 @@ friendly_name() {
     60-osv-scanner.sh) printf 'osv-scanner' ;;
     70-duplication.sh) printf 'duplication' ;;
     80-complexity.sh) printf 'complexity' ;;
+    90-sast.sh) printf 'sast' ;;
+    91-hadolint.sh) printf 'hadolint' ;;
+    92-typos.sh) printf 'typos' ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -285,6 +299,18 @@ _record() {
   REPORT_ALL=$(printf '%s\ncheck\t%s\t%s\t%s' \
     "$REPORT_ALL" "$1" "$2" "$3")
 }
+_record_selfmod() {
+  # The ns-19 self-modification record for the range whose
+  # block is open: "selfmod<TAB>path<TAB>path..." (no paths =
+  # the bare word). Like the check records, it is this
+  # dispatcher's own observation — the classification IT ran
+  # — never anything read from the pushed tree.
+  if [ -n "$1" ]; then
+    REPORT_ALL=$(printf '%s\nselfmod\t%s' "$REPORT_ALL" "$1")
+  else
+    REPORT_ALL=$(printf '%s\nselfmod' "$REPORT_ALL")
+  fi
+}
 check_disabled() {
   # $1 = check script basename. Friendly names and exact basenames
   # both count; "file-hygiene" is accepted for "hygiene".
@@ -298,6 +324,9 @@ check_disabled() {
     60-osv-scanner.sh) _key="osv-scanner" ;;
     70-duplication.sh) _key="duplication" ;;
     80-complexity.sh) _key="complexity" ;;
+    90-sast.sh) _key="sast" ;;
+    91-hadolint.sh) _key="hadolint" ;;
+    92-typos.sh) _key="typos" ;;
     *) _key="" ;;
   esac
   case ",$DISABLED_NORM," in
@@ -328,6 +357,9 @@ check_advisory() {
     60-osv-scanner.sh) _key="osv-scanner" ;;
     70-duplication.sh) _key="duplication" ;;
     80-complexity.sh) _key="complexity" ;;
+    90-sast.sh) _key="sast" ;;
+    91-hadolint.sh) _key="hadolint" ;;
+    92-typos.sh) _key="typos" ;;
     *) _key="" ;;
   esac
   case ",$ADVISORY_NORM," in
@@ -519,9 +551,45 @@ export REPOKIT_REPORT_ITEMS REPOKIT_REPORT_SKIPS
 trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}"' EXIT
 
 fail=0
+SELF_MOD_BLOCK=0
 while IFS= read -r RANGE; do
   [ -n "$RANGE" ] || continue
   _report_range "$RANGE"
+  # The self-modification classification (ns-19): a
+  # dispatcher step, NOT a twelfth check — it runs for every
+  # push, in both modes and both profiles (no profile can
+  # switch it off), classifying the COMMITTED range's paths
+  # against the gate's own judging surface via
+  # tools/self_modification.py. The escalation lines print
+  # loudly here; the matched paths ride REPORT_ALL into the
+  # report's attention section and the stamp's own
+  # self_modification fields. PERSONAL mode: the push
+  # proceeds (the owner is the human reviewer). AGENT mode:
+  # SELF_MOD_BLOCK stops the push at the verdict below,
+  # AFTER the checks (and any override allowance they
+  # consumed) have run — the override never bypasses it,
+  # and this step never consumes it. A range the helper
+  # cannot read fails closed, like every other tier.
+  _sm_out=$(python3 -E -s \
+    "$TOOLING_HOME/tools/self_modification.py" \
+    --repo . --range "$RANGE" </dev/null 2>&1)
+  _sm_rc=$?
+  _sm_tab=""
+  if [ "$_sm_rc" -eq 1 ]; then
+    printf '%s\n' "$_sm_out"
+    _sm_tab=$(printf '%s\n' "$_sm_out" \
+      | sed -n 's/^self-modification: \(.*\) ([^()]*) — mandatory human review$/\1/p' \
+      | paste -sd '\t')
+    if [ "$AGENT_MODE" -eq 1 ] && [ -n "$_sm_tab" ]; then
+      SELF_MOD_BLOCK=1
+    fi
+  elif [ "$_sm_rc" -ne 0 ]; then
+    echo "repo-tooling: the self-modification classification" >&2
+    echo "could not read range $RANGE — failing closed:" >&2
+    printf '%s\n' "$_sm_out" >&2
+    fail=1
+  fi
+  _record_selfmod "$_sm_tab"
   _eligible=0
   _ran=0
   _accounted=""
@@ -586,7 +654,8 @@ while IFS= read -r RANGE; do
   # never a silent omission (ns-25).
   for _canon in 10-pattern-and-format.sh 20-gitleaks.sh \
       30-file-hygiene.sh 40-shellcheck.sh 50-repo-checks.sh \
-      60-osv-scanner.sh 70-duplication.sh 80-complexity.sh; do
+      60-osv-scanner.sh 70-duplication.sh 80-complexity.sh \
+      90-sast.sh 91-hadolint.sh 92-typos.sh; do
     case " $_accounted " in
       *" $_canon "*) ;;
       *) _record "$(friendly_name "$_canon")" "skipped" \
@@ -664,6 +733,18 @@ if [ -n "$REPORT_ALL" ]; then
     echo "(tools/gate_report.py failed) — the check output" >&2
     echo "above is the gate's full record for this push." >&2
   fi
+fi
+if [ "$SELF_MOD_BLOCK" -eq 1 ]; then
+  # AGENT mode + a self-modifying range (ns-19): blocked
+  # with the escalation printed above, whatever the checks
+  # said and whatever a one-push override allowance covered
+  # — a change that can modify the check that judges it
+  # gets a human reviewer, never an allowance.
+  echo "repo-tooling: agent-mode push BLOCKED — this range modifies" >&2
+  echo "the gate's own judging surface (self-modification, ns-19):" >&2
+  echo "mandatory human review. A one-push override allowance does" >&2
+  echo "NOT bypass this block." >&2
+  exit 1
 fi
 if [ "$fail" -ne 0 ]; then
   echo "repo-tooling: a hard check failed — push stopped. Fix and re-push" >&2

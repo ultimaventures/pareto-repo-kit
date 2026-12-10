@@ -28,7 +28,7 @@ inside this checkout) or, for CI, one workflow line:
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
 | Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`, `--fresh-reviewer`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
 | Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.1` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.0` |
 
 ## The pieces
 
@@ -44,7 +44,7 @@ inside this checkout) or, for CI, one workflow line:
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.5.1`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.0`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target
@@ -225,7 +225,7 @@ in personal mode, and nothing else:
    new to that remote — for a brand-new branch, what your
    remote-tracking refs say the server doesn't have yet. The
    ranges are kept in a shell variable, never a temp file.
-3. For each range it runs the eight checks in order — patterns +
+3. For each range it runs the eleven checks in order — patterns +
    format reminders, gitleaks, file hygiene, shellcheck, the
    repo's own declared checks (the orchestration tier: the
    repo's format-check / lint / build / test commands, run and
@@ -241,12 +241,27 @@ in personal mode, and nothing else:
    coverage report into an attention list of complex,
    under-tested functions, worst first, plus a diff-cover
    leg — no composite score; reported, never blocking, in
-   v0.5) — each
+   v0.5), and sast (a report-first scan: the pinned Opengrep
+   over the kit's own vendored rules in `tools/sast-rules/`,
+   naming the dangerous sinks the range's changed code files
+   open — eval, unsafe deserialization, `shell=True`,
+   `yaml.load` — as an attention list of file, line and rule;
+   reported, never blocking), hadolint (a blocking tier: the
+   pinned Hadolint over the Dockerfiles the range changes, at
+   the warning failure threshold — error/warning findings fail
+   the push naming file, line and rule; info/style findings
+   print but pass; a repo's own `.hadolint.yaml` is honoured in
+   personal mode only), and typos (a blocking tier: the pinned
+   typos spell checker over the text files the range changes,
+   filenames included — findings fail the push naming file,
+   line, typo and correction; a repo's own `_typos.toml` is
+   honoured in personal mode only) — each
    with its standard input closed, so no check can eat the ref
    lines meant for the next range. The first four checks grade
    the range's **committed blobs**, not your working tree —
-   and so do osv-scanner, duplication and complexity, which
-   extract the tip's lockfiles and code files from the object
+   and so do osv-scanner, duplication, complexity, sast,
+   hadolint and typos,
+   which extract the tip's lockfiles and code files from the object
    store: uncommitted edits neither launder a bad commit nor
    block a good one. (Two stated exceptions: the orchestration
    tier, whose repo-declared commands operate on the checkout
@@ -258,8 +273,8 @@ in personal mode, and nothing else:
    committed shell script) fails the push. Warnings — commit
    format, plan-step reminders — never do.
 5. A check that **cannot run** — no pattern list, or the
-   gitleaks, shellcheck, osv-scanner or jscpd binary, or the
-   lizard package, missing — is a
+   gitleaks, shellcheck, osv-scanner, jscpd, opengrep,
+   hadolint or typos binary, or the lizard package, missing — is a
    *coverage gap*, not a skip: on a
    terminal it asks, per gap, whether to proceed (the answer
    lasts for that push only); with no terminal it fails the push
@@ -317,8 +332,8 @@ It follows the same contract as the other slots: it runs
 from the repo root, after `test`; its exit code decides
 pass or fail; and its result is reported per command in the
 tier's output and inside the stamp's `repo-checks` record
-(the stamp still accounts exactly eight checks — `custom`
-is not a ninth check, and it is not a plugin or hook
+(the stamp still accounts exactly eleven checks — `custom`
+is not a twelfth check, and it is not a plugin or hook
 system). It is **user-owned and hand-written only**: it is
 absent unless you write it, setup never asks about it,
 offers it or installs it, and no drift notice will suggest
@@ -440,7 +455,7 @@ failed advisory check as *advisory-with-findings*, an
 accepted, recorded weakening, and downgrading a secrets check
 (patterns or gitleaks) prints one caution line at the moment
 of choice. Advisory is downgrade-only — the report-first
-tiers (duplication, complexity) already never block and
+tiers (duplication, complexity, sast) already never block and
 cannot be promoted — a check that is both off and advisory
 does not run (off wins), no setup flow asks about it, and
 agent mode ignores the advisory list exactly as it ignores
@@ -610,7 +625,7 @@ scanner's input.
 
 - `tools/` — renderer + gate checks + `checks/` dispatcher scripts
   (pattern/format, gitleaks, file hygiene, shellcheck, repo-checks,
-  osv-scanner, duplication, complexity) +
+  osv-scanner, duplication, complexity, sast, hadolint, typos) +
   `pattern_service.py`, the host-side scan service +
   `dependencies.txt`, the external-tool dependency manifest
 - `.github/workflows/` — the reusable workflows projects call

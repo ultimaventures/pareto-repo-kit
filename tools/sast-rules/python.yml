@@ -1,0 +1,83 @@
+# RepoKit's own SAST rules — Python dangerous sinks (ns-18).
+#
+# These rules are authored and owned by repo-kit. They are
+# NOT Semgrep's maintained rules (the Semgrep Rules License
+# v1.0 forbids distributing those) and NOT the archived
+# opengrep-rules snapshot (LGPL + Commons Clause, frozen,
+# research-only) — the ns-18 spike records both findings.
+# The format is the shared Semgrep/Opengrep rule format, so
+# the set runs on the pinned Opengrep engine and on the
+# documented Semgrep CE fallback unchanged.
+#
+# Scope discipline (the tier's brief): a small set of
+# high-impact sinks, kept tight — not generic rule volume.
+# Each rule names the one call shape that is dangerous;
+# the safe spellings of the same APIs are deliberately
+# carved out where the API has one (yaml.load's SafeLoader).
+
+rules:
+  # eval() executes an arbitrary string as code. There is
+  # no safe spelling of eval on a dynamic value; literal
+  # evaluation belongs in ast.literal_eval.
+  - id: repokit.python-eval
+    languages: [python]
+    severity: WARNING
+    message: >-
+      eval() executes a string as Python code — a dangerous
+      sink for any value that is not a compile-time constant.
+      Use ast.literal_eval for literal data, or restructure
+      so no string is executed.
+    pattern: eval(...)
+
+  # pickle.loads / pickle.load reconstruct arbitrary objects
+  # from bytes — unpickling untrusted data is code execution.
+  - id: repokit.python-pickle-loads
+    languages: [python]
+    severity: WARNING
+    message: >-
+      pickle.loads/pickle.load can execute arbitrary code
+      while unpickling — never feed it data that did not
+      come from a fully trusted source. Use a data format
+      (JSON, MessagePack) for anything crossing a trust
+      boundary.
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  # subprocess with shell=True hands the command string to a
+  # shell: any interpolated value is shell injection. The
+  # safe spelling is an argv list with shell left off.
+  - id: repokit.python-subprocess-shell-true
+    languages: [python]
+    severity: WARNING
+    message: >-
+      subprocess called with shell=True — interpolated
+      values become shell syntax (command injection). Pass
+      an argv list instead and leave shell off.
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+
+  # yaml.load without a SafeLoader constructs arbitrary
+  # Python objects from the document. yaml.safe_load, or
+  # Loader=SafeLoader/CSafeLoader, is the safe spelling and
+  # is carved out below.
+  - id: repokit.python-yaml-load
+    languages: [python]
+    severity: WARNING
+    message: >-
+      yaml.load without a SafeLoader can construct
+      arbitrary Python objects from the document — unsafe
+      deserialization. Use yaml.safe_load, or pass
+      Loader=yaml.SafeLoader.
+    patterns:
+      - pattern-either:
+          - pattern: yaml.load($DATA)
+          - pattern: yaml.load($DATA, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader)
+      - pattern-not: yaml.load(..., Loader=SafeLoader)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader)
+      - pattern-not: yaml.load(..., Loader=CSafeLoader)

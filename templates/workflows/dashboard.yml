@@ -26,4 +26,4 @@ concurrency:
 
 jobs:
   dashboard:
-    uses: ultimaventures/pareto-repo-kit/.github/workflows/dashboard.yml@v0.5.1
+    uses: ultimaventures/pareto-repo-kit/.github/workflows/dashboard.yml@v0.6.0

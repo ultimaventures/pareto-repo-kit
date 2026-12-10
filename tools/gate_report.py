@@ -47,6 +47,16 @@ would have fed a rubric is deferred and does not exist; the
 ns-21 metric inputs arrive via the duplication and
 complexity tiers' own items).
 
+The ns-19 self-modification escalation rides along the same
+way: the dispatcher runs tools/self_modification.py itself
+over each range and hands the matched paths in on stdin
+(never read from the pushed tree, like the check records);
+the report carries one attention item per matched path and
+the stamp records them as its own self_modification /
+self_modification_paths fields, alongside -- never inside --
+the eleven canonical check records. The escalation's BLOCK
+in agent mode is the dispatcher's act, not this module's.
+
 The report OBSERVES; it does not gate. Nothing here changes
 any check's verdict or any exit code: the dispatcher prints
 the report after the checks (and after the adoption step)
@@ -63,16 +73,18 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_blobs  # noqa: E402
+import self_modification  # noqa: E402
 from gate_common import git, range_commits, range_tip  # noqa: E402
 
-# The canonical eight, in gate order -- the same set
+# The canonical eleven, in gate order -- the same set
 # install/repo-kit's CANONICAL_CHECKS names and the
 # dispatcher's check_disabled() maps. The stamp accounts for
 # every one of them on every range: ran, or skipped with a
 # reason, never silently omitted.
 CANONICAL_CHECKS = ["patterns", "gitleaks", "hygiene",
                     "shellcheck", "repo-checks", "osv-scanner",
-                    "duplication", "complexity"]
+                    "duplication", "complexity", "sast",
+                    "hadolint", "typos"]
 
 # Mirrors ci_checks.STEP_CITE_RX: plan-step citations in
 # commit text are parenthesised ids -- (ns-24), (dec-1).
@@ -486,7 +498,7 @@ def map_staleness_lines(repo, range_expr):
 # --- The stamp ----------------------------------------------
 
 def build_stamp(repo, range_expr, records, mode, profile,
-                pins):
+                pins, selfmod_paths=None):
     """The ns-25 stamp as a dict. RECORDS is the gate's own
     per-check account: [(name, status, reason)] with status
     passed/failed/skipped/advisory-with-findings (ns-44: the
@@ -497,7 +509,13 @@ def build_stamp(repo, range_expr, records, mode, profile,
     from what it actually ran, never from the pushed tree.
     Checks the feeder did not mention are NOT invented here;
     completeness is the feeder's contract, and the
-    dispatcher accounts for all eight canonical checks."""
+    dispatcher accounts for all eleven canonical checks.
+    SELFMOD_PATHS is the ns-19 self-modification
+    classification the dispatcher itself ran over the range
+    (tools/self_modification.py): recorded as the stamp's
+    OWN fields (self_modification / self_modification_paths)
+    alongside the check records -- never as a twelfth check
+    record, never as a tier pass/fail."""
     try:
         tip = range_tip(repo, range_expr)
     except Exception:
@@ -518,6 +536,8 @@ def build_stamp(repo, range_expr, records, mode, profile,
         "checks_ran": len(ran),
         "checks_skipped": len(checks) - len(ran),
         "verification": "ran" if ran else "none",
+        "self_modification": bool(selfmod_paths),
+        "self_modification_paths": list(selfmod_paths or []),
     }
 
 
@@ -571,9 +591,22 @@ def order_items(items, records):
             sorted(enumerate(enriched), key=key)]
 
 
+def _selfmod_label(path):
+    """The set label for a dispatcher-supplied selfmod
+    path. The dispatcher forwards only paths its own run
+    already classified as matched, so when the plain
+    classification returns None the path matched a
+    tooling-repo prefix in the dispatcher's tooling-aware
+    run — re-classifying with tooling=True can only label
+    that existing escalation, never invent one."""
+    return (self_modification.classify(path)
+            or self_modification.classify(path, tooling=True)
+            or "")
+
+
 def render_report(repo, range_expr, records, items, mode,
                   profile, pins, pr_slots, producer,
-                  adopt_failed=False):
+                  adopt_failed=False, selfmod_paths=None):
     """The report as text lines (no trailing newline)."""
     out = []
     out.append("report: ===== review report (ns-24) =====")
@@ -640,6 +673,22 @@ def render_report(repo, range_expr, records, items, mode,
                    "post-adoption re-run (repo_adopt) -- the "
                    "push is stopped by the re-run, not by the "
                    "first pass above")
+    # The ns-19 escalation rides the attention list as its
+    # own items (never as a check record): one per matched
+    # path, the helper's escalation line verbatim, classified
+    # by the helper's own classifier so the set label can
+    # never drift from the engine's. The label lookup goes
+    # through _selfmod_label: a tooling-prefix path (tools/,
+    # hooks/, ...) classifies only in the dispatcher's
+    # tooling-aware run, and the plain call alone would
+    # render an empty label for exactly those paths.
+    if selfmod_paths:
+        items = list(items) + [
+            {"check": "self-modification",
+             "class": "attention",
+             "text": self_modification.escalation_line(
+                 path, _selfmod_label(path))}
+            for path in selfmod_paths]
     ordered = order_items(items, records)
     if ordered:
         out.append("report: attention (in order: blocking "
@@ -657,7 +706,8 @@ def render_report(repo, range_expr, records, items, mode,
     for line in decisions_excerpt(repo, range_expr, changed):
         out.append(f"report:   {line}")
     stamp = build_stamp(repo, range_expr, records, mode,
-                        profile, pins)
+                        profile, pins,
+                        selfmod_paths=selfmod_paths)
     ran = [c for c in stamp["checks"]
            if c["status"] != "skipped"]
     passed = [c for c in ran if c["status"] == "passed"]
@@ -688,6 +738,13 @@ def render_report(repo, range_expr, records, items, mode,
                    "(repokit.advisory-checks), so its failure "
                    "did not stop this push; this stamp records "
                    "the weakening, not a pass")
+    if stamp["self_modification"]:
+        out.append("report:   self-modification: YES -- "
+                   "this range touches the gate's own "
+                   "judging surface ("
+                   + ", ".join(_display(p) for p in
+                               stamp["self_modification_paths"])
+                   + "); mandatory human review (ns-19)")
     if stamp["verification"] == "none":
         out.append("report:   verification: NO VERIFICATION "
                    "RAN -- every check was skipped; this "
@@ -767,18 +824,23 @@ def apply_skips(records, skips):
 def _read_record_blocks(stream):
     """The dispatcher's stdin protocol: blocks of
     'range\\t<expr>' followed by
-    'check\\t<name>\\t<status>\\t<reason>' lines, one block
-    per range it checked."""
+    'check\\t<name>\\t<status>\\t<reason>' lines and at most
+    one 'selfmod\\t<path>\\t<path>...' line (ns-19: the
+    dispatcher's own classification of the range, possibly
+    with no paths), one block per range it checked.
+    Returns [(range, records, selfmod_paths)]."""
     blocks = []
     current = None
     for line in stream.read().splitlines():
         parts = line.split("\t")
         if parts[0] == "range" and len(parts) >= 2:
-            current = (parts[1], [])
+            current = (parts[1], [], [])
             blocks.append(current)
         elif parts[0] == "check" and len(parts) >= 4 \
                 and current is not None:
             current[1].append((parts[1], parts[2], parts[3]))
+        elif parts[0] == "selfmod" and current is not None:
+            current[2].extend(p for p in parts[1:] if p)
     return blocks
 
 
@@ -816,13 +878,14 @@ def main(argv=None):
     skips = read_skips(args.skips_file)
     blocks = _read_record_blocks(sys.stdin)
     rendered = []
-    for range_expr, records in blocks:
+    for range_expr, records, selfmod_paths in blocks:
         records = apply_skips(records, skips)
         items = read_items(args.items_file, range_expr)
         rendered.append(render_report(
             repo, range_expr, records, items, mode, profile,
             pins, pr_slots, "the pre-push gate",
-            adopt_failed=args.adopt_failed))
+            adopt_failed=args.adopt_failed,
+            selfmod_paths=selfmod_paths))
     if rendered:
         print("\n".join(rendered))
     return 0

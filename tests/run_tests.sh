@@ -10,6 +10,8 @@
 #           packet packetux setup units dashboard merges pins
 #           fixpass orchestration defaults osv duplication
 #           complexity report map coderabbit frontdoor advisory
+#           selfmod selfmodbuilder sast hadolint typos
+#           hadolintbuilder typosbuilder ns47fix
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -85,14 +87,15 @@ push() {
   return $?
 }
 # push_pty REPO INPUT — push under a pty, feeding INPUT on stdin lines.
-# GITHUB_ACTIONS is scrubbed: the suite itself runs inside GitHub
-# Actions, whose runner exports GITHUB_ACTIONS=true into every step,
-# and coverage_gap._tty() stands down on it (a CI run must never block
-# on input) — unscrubbed, this simulated local push never gets a
-# terminal and the adoption prompt silently never fires (the v0.5 PR's
-# tests job caught exactly that, 2026-12-08).
 push_pty() {
   local repo=$1 input=$2
+  # The GITHUB_ACTIONS scrub matters (the ci_checks cases'
+  # note, in reverse): the runner injects the variable into
+  # every step, and the gate's terminal helper treats its
+  # presence as "no terminal, by rule" — so unscrubbed, the
+  # adoption prompt can never ask in CI and the prompt cases
+  # below test nothing. A local interactive push, which is
+  # what these cases simulate, never carries the variable.
   printf '%s' "$input" | env -u GITHUB_ACTIONS script -qec "git -C $repo push origin main" /dev/null >"$OUT" 2>&1
   return $?
 }
@@ -1717,6 +1720,21 @@ section_defaults() {
   printf 'none\n' | RK setup "$R2" --tooling "$T" >"$OUT" 2>&1
   expect_rc 0 "defaults: interactive 'none' exits 0" $?
   [ ! -e "$R2/repo-kit.toml" ] && ok "defaults: interactive 'none' writes nothing" || bad "defaults: interactive 'none' writes nothing"
+  # The language step's heading is honest about detection
+  # (owner, self-install test 2026-12-08): on a repo with
+  # no marker files the detected set is stated as NONE
+  # before the full menu prints — the old heading claimed
+  # detection over the unmarked menu and read as "it
+  # detected every language".
+  expect_grep "defaults: empty detection says none detected plainly" "$OUT" "None detected from the repo's marker files."
+  expect_no_grep "defaults: the menu no longer claims detection in its heading" "$OUT" "Languages (detected from the repo's marker files)"
+  local R8="$WORK/r-def8"
+  git init -q -b main "$R8"; git -C "$R8" config user.email t@t; git -C "$R8" config user.name t
+  printf '[project]\nname = "x"\n' > "$R8/pyproject.toml"
+  printf 'none\n' | RK setup "$R8" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "defaults: interactive run on a python repo exits 0" $?
+  expect_grep "defaults: detected languages are listed with evidence before the menu" "$OUT" "Detected from the repo's marker files: Python (pyproject.toml)"
+  expect_no_grep "defaults: a detected repo does not print the none-detected line" "$OUT" "None detected from the repo's marker files."
   RK setup "$R2" --tooling "$T" </dev/null >"$OUT" 2>&1
   expect_rc 1 "defaults: interactive setup with closed input aborts non-zero" $?
   [ ! -e "$R2/repo-kit.toml" ] && ok "defaults: aborted setup writes nothing" || bad "defaults: aborted setup writes nothing"
@@ -2836,6 +2854,1193 @@ PYEOF
   fi
 }
 
+section_sast() {
+  # The SAST / dangerous-sink tier (ns-18): Opengrep over
+  # the kit's OWN vendored rules (tools/sast-rules/), driven
+  # by tools/sast_check.py under tools/checks/90-sast.sh —
+  # REPORT-FIRST like complexity/duplication: findings are
+  # an attention list (file, line, rule, sink) and never
+  # stop the push; only the tier failing to RUN fails. The
+  # scan set is the range's changed code files, read from
+  # committed BLOBS, never the working tree. Most cases run
+  # against a stub `opengrep` on PATH (the gitleaks/jscpd
+  # stub pattern): a small Python script that walks the
+  # files it is handed, matches the classic sinks, and
+  # emits the REAL engine's JSON shape (results[] with
+  # check_id / path / start.line / extra.message, plus an
+  # errors[] array) — so the cases pin the wrapper's
+  # contract with that shape, not with a fantasy format.
+  # SAST_STUB_MODE selects the failure shapes (explode =
+  # nonzero exit + stderr; garbage = exit 0, non-JSON;
+  # errorjson lives in the coordinator's held-back set);
+  # SAST_STUB_LOG records the argv the engine used, which
+  # pins the invocation contract (local vendored rules,
+  # JSON output, no registry config). The
+  # real-engine cases self-skip without a real opengrep.
+  local T="$WORK/t-sast"
+  new_tooling "$T"
+  local ENG="$SRC/tools/sast_check.py"
+  local WRAP="$SRC/tools/checks/90-sast.sh"
+  local RB="$WORK/r-sast-bad" RC="$WORK/r-sast-clean" \
+        RN="$WORK/r-sast-none" RJ="$WORK/r-sast-js" \
+        RS="$WORK/r-sast-scope" RW="$WORK/r-sast-wdirty"
+  # RB: base commit is clean; the second commit adds
+  # app.py carrying one of each Python sink at known lines
+  # (pickle.loads:6, shell=True:7, yaml.load:8, eval:9).
+  new_repo "$RB" "$T"
+  printf 'def helper(x):\n    return x\n' > "$RB/helper.py"
+  commit "$RB" "feat: base"
+  cat > "$RB/app.py" <<'EOF'
+import pickle
+import subprocess
+import yaml
+
+def run(blob, cmd, cfg):
+    data = pickle.loads(blob)
+    subprocess.run(cmd, shell=True)
+    parsed = yaml.load(cfg)
+    return eval(cmd)
+EOF
+  commit "$RB" "feat: add app with sinks"
+  # RC: clean Python — the safe spellings of the same APIs.
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  cat > "$RC/clean.py" <<'EOF'
+import json
+import subprocess
+import yaml
+
+def run(text, cfg):
+    data = json.loads(text)
+    subprocess.run(["ls", "-l"])
+    parsed = yaml.safe_load(cfg)
+    return data, parsed
+EOF
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: clean fixture"
+  # RN: docs only, two commits — nothing for the tier.
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo "# notes" > "$RN/README.md"; git -C "$RN" add -A; git -C "$RN" commit -qm "docs: one"
+  echo "# more notes" > "$RN/README.md"; git -C "$RN" add -A; git -C "$RN" commit -qm "docs: two"
+  # RJ: JS sinks at known lines (eval:3, child exec:4).
+  git init -q -b main "$RJ"; git -C "$RJ" config user.email t@t; git -C "$RJ" config user.name t
+  cat > "$RJ/app.js" <<'EOF'
+const { exec } = require("child_process");
+function run(input) {
+  const direct = eval(input);
+  exec("run " + input);
+  return direct;
+}
+EOF
+  git -C "$RJ" add -A; git -C "$RJ" commit -qm "feat: js fixture"
+  # RS: the sink sits in the BASE commit; the range's own
+  # commit adds only a clean file — out of the range's
+  # scope, so out of the report.
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  printf 'def old(blob):\n    return eval(blob)\n' > "$RS/old.py"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: base with sink"
+  printf 'def fresh(x):\n    return x + 1\n' > "$RS/new.py"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: clean addition"
+  # RW: committed clean; the WORKING TREE (uncommitted)
+  # adds a sink — the tier grades blobs, so it must not
+  # appear.
+  git init -q -b main "$RW"; git -C "$RW" config user.email t@t; git -C "$RW" config user.name t
+  printf 'def clean(x):\n    return x\n' > "$RW/clean.py"
+  git -C "$RW" add -A; git -C "$RW" commit -qm "feat: clean fixture"
+  printf 'def clean(x):\n    return eval(x)\n' > "$RW/clean.py"
+
+  # The stub engine, in the real engine's JSON shape.
+  local STUB="$WORK/sast-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/opengrep" <<'PYEOF'
+#!/usr/bin/env python3
+import json, os, sys
+
+mode = os.environ.get("SAST_STUB_MODE", "")
+if mode == "explode":
+    sys.stderr.write("stub engine exploded\n")
+    sys.exit(2)
+log = os.environ.get("SAST_STUB_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\n")
+if mode == "garbage":
+    print("this is not json output")
+    sys.exit(0)
+
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("--config", "-c", "--output", "-o",
+             "--baseline-commit"):
+        i += 2
+        continue
+    if a.startswith("-") or "=" in a.split("=")[0] and a.startswith("--"):
+        i += 1
+        continue
+    if os.path.exists(a):
+        targets.append(a)
+    i += 1
+
+PY_SINKS = [
+    ("pickle.loads", "repokit.python-pickle-loads"),
+    ("shell=True", "repokit.python-subprocess-shell-true"),
+    ("yaml.load(", "repokit.python-yaml-load"),
+    ("eval(", "repokit.python-eval"),
+    ("exec(", "repokit.python-exec"),
+]
+JS_SINKS = [
+    ("eval(", "repokit.javascript-eval"),
+    ("exec(", "repokit.javascript-child-process-exec"),
+]
+
+def rel_of(path, target):
+    rel = os.path.relpath(path, os.getcwd())
+    if not rel.startswith(".."):
+        return rel
+    if os.path.isdir(target):
+        return os.path.relpath(path, target)
+    return os.path.basename(path)
+
+results = []
+scanned = []
+for target in targets:
+    files = []
+    if os.path.isdir(target):
+        for dirpath, _dirs, names in os.walk(target):
+            for name in sorted(names):
+                files.append(os.path.join(dirpath, name))
+    else:
+        files = [target]
+    for path in sorted(files):
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".py":
+            sinks = PY_SINKS
+        elif ext in (".js", ".ts"):
+            sinks = JS_SINKS
+        else:
+            continue
+        rel = rel_of(path, target)
+        scanned.append(rel)
+        with open(path, encoding="utf-8",
+                  errors="replace") as fh:
+            lines = fh.read().splitlines()
+        for n, line in enumerate(lines, 1):
+            for needle, check_id in sinks:
+                if needle not in line:
+                    continue
+                if check_id.endswith("yaml-load") \
+                        and "SafeLoader" in line:
+                    continue
+                results.append({
+                    "check_id": check_id,
+                    "path": rel,
+                    "start": {"line": n, "col": 1,
+                              "offset": 0},
+                    "end": {"line": n, "col": 2,
+                            "offset": 0},
+                    "extra": {
+                        "message": "%s: %s sink" % (
+                            check_id, needle),
+                        "lines": line.strip(),
+                        "severity": "WARNING",
+                        "metadata": {"sink": needle},
+                    },
+                })
+                break
+print(json.dumps({"version": "1.31.0-stub",
+                  "results": results, "errors": [],
+                  "paths": {"scanned": scanned}}))
+PYEOF
+  chmod +x "$STUB/opengrep"
+
+  # Applicability first (engine-independent): enumeration
+  # counts the range's changed CODE files; a docs-only
+  # range counts zero and the wrapper passes quietly even
+  # with no engine anywhere.
+  python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "sast: the sink range counts one changed code file" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RN" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_rc 0 "sast: listing a code-free range exits 0" $?
+  expect_grep "sast: a code-free range counts zero" "$OUT" "^0$"
+  ( cd "$RN" && "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: wrapper passes quietly with no changed code files" $?
+  expect_grep "sast: wrapper names the empty scan set" "$OUT" "no changed code files in range"
+
+  # Registration and pinning: the friendly name resolves
+  # as a report-first tier, a near-miss is refused, the
+  # engine is pinned, and the ruleset is vendored in the
+  # tooling checkout covering the named sinks.
+  RK checks "$RB" >"$OUT" 2>&1
+  expect_rc 0 "sast: checks listing exits 0" $?
+  expect_grep "sast: checks listing shows the tier report-first" "$OUT" "sast: enabled (report-first"
+  RK checks "$RB" --off sas >"$OUT" 2>&1
+  expect_rc_exact 2 "sast: a near-miss check name is refused" $?
+  expect_grep "sast: the refusal names the unknown check" "$OUT" "unknown check 'sas'"
+  RK checks "$RB" --advisory sast >"$OUT" 2>&1
+  expect_rc_exact 2 "sast: --advisory on a report-first tier refuses" $?
+  expect_grep "sast: the refusal explains report-first" "$OUT" "'sast' is a report-first check"
+  expect_grep "sast: the engine is pinned in dependencies.txt" "$SRC/tools/dependencies.txt" "opengrep"
+  if [ -d "$SRC/tools/sast-rules" ] \
+     && grep -rq "eval" "$SRC/tools/sast-rules" \
+     && grep -rq "pickle" "$SRC/tools/sast-rules" \
+     && grep -rq "shell" "$SRC/tools/sast-rules" \
+     && grep -rq "yaml" "$SRC/tools/sast-rules"; then
+    ok "sast: a kit-authored ruleset is vendored in tools/sast-rules covering the named sinks"
+  else
+    bad "sast: a kit-authored ruleset is vendored in tools/sast-rules covering the named sinks"
+  fi
+
+  # The stub-engine cases: findings render as an attention
+  # list and NEVER fail the check (report-first).
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: findings still exit 0 (report-first)" $?
+  expect_grep "sast: the attention list names file and line" "$OUT" "attention: app.py:6"
+  expect_grep "sast: the pickle finding names its rule" "$OUT" "repokit.python-pickle-loads"
+  expect_grep "sast: the shell=True finding names its rule" "$OUT" "repokit.python-subprocess-shell-true"
+  expect_grep "sast: the yaml.load finding names its rule" "$OUT" "repokit.python-yaml-load"
+  expect_grep "sast: the eval finding names file, line and rule" "$OUT" "attention: app.py:9 repokit.python-eval"
+  expect_grep "sast: the summary states the report-only semantics" "$OUT" "does not stop the push"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RC" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the clean fixture exits 0" $?
+  expect_grep "sast: the clean fixture reports no dangerous sinks" "$OUT" "no dangerous sinks found"
+  expect_no_grep "sast: safe spellings are not findings" "$OUT" "attention:"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RJ" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the JS fixture exits 0 (report-first)" $?
+  expect_grep "sast: the JS eval finding names file, line and rule" "$OUT" "attention: app.js:3 repokit.javascript-eval"
+  expect_grep "sast: the JS child_process finding names its rule" "$OUT" "repokit.javascript-child-process-exec"
+  ( cd "$RB" && PATH="$STUB:$PATH" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the wrapper never fails on findings" $?
+  expect_grep "sast: the wrapper surfaces the attention list" "$OUT" "attention: app.py:9 repokit.python-eval"
+
+  # The invocation contract, from the stub's argv log: the
+  # engine runs with the tooling's vendored rules, JSON
+  # output — never a registry config.
+  : > "$WORK/sast-argv.log"
+  ( export PATH="$STUB:$PATH" SAST_STUB_LOG="$WORK/sast-argv.log"; python3 "$T/tools/sast_check.py" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the fixture tooling's engine runs on the stub" $?
+  expect_grep "sast: the engine passes a --config" "$WORK/sast-argv.log" "--config"
+  expect_grep "sast: the config is the vendored ruleset" "$WORK/sast-argv.log" "sast-rules"
+  expect_grep "sast: the engine asks for JSON output" "$WORK/sast-argv.log" "--json"
+  expect_no_grep "sast: the engine is passed no metrics flag (opengrep removed metrics; the flag is an unknown option — coordinator adjudication, 2026-12-08)" "$WORK/sast-argv.log" "--metrics"
+  expect_no_grep "sast: no registry config is ever requested" "$WORK/sast-argv.log" "semgrep.dev"
+
+  # Scope: the range's blobs, not the working tree, and
+  # not files the range did not change.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RS" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the out-of-range-sink run exits 0" $?
+  expect_grep "sast: a sink outside the range is not reported" "$OUT" "no dangerous sinks found"
+  expect_no_grep "sast: the unchanged file is never named" "$OUT" "old.py"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RW" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the working-tree-dirty run exits 0" $?
+  expect_no_grep "sast: an uncommitted sink is not reported (blobs, not the working tree)" "$OUT" "attention:"
+
+  # An unreadable range: the engine exits 2, the wrapper
+  # fails closed — distinct from a rendered report (0).
+  python3 "$ENG" --repo "$RB" --range "nope..HEAD" >"$OUT" 2>&1
+  local range_rc=$?
+  if [ "$range_rc" -eq 2 ]; then ok "sast: an unreadable range exits 2"; else bad "sast: an unreadable range exits 2 (rc=$range_rc)"; fi
+  ( cd "$RB" && "$WRAP" "nope..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: the wrapper fails closed on an unreadable range" $?
+  expect_grep "sast: the wrapper says the range could not be read" "$OUT" "the range could not be read"
+
+  # The real engine, where installed: the vendored rules
+  # themselves (not the stub's matching) must catch the
+  # Python eval sink and clear the clean fixture.
+  if command -v opengrep >/dev/null 2>&1; then
+    python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "sast: the real-engine run exits 0 (report-first)" $?
+    expect_grep "sast: the vendored rules catch eval on the real engine" "$OUT" "attention: app.py:9 repokit.python-eval"
+    python3 "$ENG" --repo "$RC" --range "HEAD" >"$OUT" 2>&1
+    expect_grep "sast: the vendored rules clear the clean fixture" "$OUT" "no dangerous sinks found"
+  else
+    skip "sast: real-engine cases (vendored rules catch eval / clear clean) — opengrep absent from PATH"
+  fi
+
+  # Engine errors are the tier failing to RUN, distinct
+  # from findings: a crashing engine and a gibberish one
+  # both fail the engine closed, with the reason named.
+  ( export PATH="$STUB:$PATH" SAST_STUB_MODE=explode; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: a crashing engine fails the tier" $?
+  expect_grep "sast: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "sast: the crash surfaces the engine's own message" "$OUT" "stub engine exploded"
+  ( export PATH="$STUB:$PATH" SAST_STUB_MODE=garbage; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: an unparseable report fails the tier" $?
+  expect_grep "sast: the unparseable report is named" "$OUT" "its report could not be read"
+
+  # Missing engine (a PATH with no opengrep on it): with
+  # changed code files it is a coverage gap in personal
+  # mode — failing closed with no terminal, accepted only
+  # by the explicit one-push opt-in, and the acceptance is
+  # recorded for the stamp — and NEVER a pass. In agent
+  # mode and under the security profile it fails closed
+  # outright. With no changed code files the applicability
+  # rule still wins: quiet pass.
+  local NOBIN="$WORK/sast-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: missing engine with changed code files fails closed (coverage gap)" $?
+  expect_grep "sast: the gap names the missing engine" "$OUT" "opengrep is not installed"
+  expect_grep "sast: the gap says it is failing closed" "$OUT" "failing closed"
+  : > "$WORK/sast-skips.txt"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 REPOKIT_REPORT_SKIPS="$WORK/sast-skips.txt" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: the one-push gap opt-in proceeds" $?
+  expect_grep "sast: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  expect_grep "sast: the accepted gap is recorded for the stamp" "$WORK/sast-skips.txt" "^sast"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/90-sast.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: agent mode with a missing engine fails closed" $?
+  expect_grep "sast: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "sast: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_CHECK_PROFILE=security "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast: the security profile with a missing engine fails closed" $?
+  expect_grep "sast: the security-profile failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast: missing engine is silent when there is nothing to scan" $?
+  expect_grep "sast: the nothing-to-scan line still prints" "$OUT" "no changed code files in range"
+
+  # The verification stamp accounts for the new tier: a
+  # full-records report lists sast last (90- order) among
+  # the canonical checks, with its own status.
+  local GR="$SRC/tools/gate_report.py"
+  local FACTS="$WORK/sast-facts.txt"
+  local RB_RANGE; RB_RANGE=$(git -C "$RB" rev-parse HEAD~1)..$(git -C "$RB" rev-parse HEAD)
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_rc 0 "sast: the report renders with a sast record" $?
+  expect_grep "sast: the stamp's tool pins carry the engine pin" "$OUT" '"opengrep":'
+  # Canonical registration, not mere record echo: a FAILED
+  # sast record with no items of its own earns the
+  # synthesized attention item gate_report only creates
+  # for CANONICAL_CHECKS members.
+  printf 'range\t%s\ncheck\tsast\tfailed\texit 1\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_grep "sast: a failed sast record earns the canonical attention item" "$OUT" "sast: the check failed -- its findings are in the check output above"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line (probed, the
+  # osv section's pattern — the sandbox git shim strips
+  # repokit.* config and may hide planted hooks).
+  git -C "$RB" config repokit.suite-probe "sast" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RB" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RB" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "sast" ] && grep -q "repo-tooling" "$RB/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RB" --off sast >"$OUT" 2>&1
+    expect_rc 0 "sast: --off exits 0" $?
+    RK checks "$RB" >"$OUT" 2>&1
+    expect_grep "sast: the listing shows the tier disabled" "$OUT" "sast: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RB" rev-parse HEAD)
+    ( cd "$RB" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RB-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "sast: a push with the tier disabled succeeds" $?
+    expect_grep "sast: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 90-sast.sh"
+    RK checks "$RB" --on sast >"$OUT" 2>&1
+    expect_rc 0 "sast: --on re-enables the tier" $?
+  else
+    skip "sast: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
+section_hadolint() {
+  # The hadolint tier (ns-26): the pinned hadolint 2.16.1
+  # (tools/dependencies.txt) over the Dockerfiles the range
+  # CHANGES, driven by tools/hadolint_check.py under
+  # tools/checks/91-hadolint.sh — a BLOCKING tier like
+  # the shellcheck tier: findings at or above the warning
+  # (--failure-threshold warning) fail the check and name
+  # rule code + file + line; below-threshold findings
+  # (info/style) print but do not fail. Applicability is by
+  # path — Dockerfile / Dockerfile.* / *.dockerfile — and
+  # runs BEFORE the binary is needed. The scan grades the
+  # range's committed BLOBS, never the working tree. A
+  # repo-committed .hadolint.yaml is honoured in PERSONAL
+  # mode only; agent mode runs only the tooling checkout's
+  # config (the osv arrangement). Most cases run against a
+  # stub `hadolint` on PATH: a small Python script that
+  # scans the files it is handed for the classic rule
+  # triggers and emits the REAL engine's JSON shape (an
+  # array of {file, line, column, code, level, message}),
+  # exiting 1 when a finding is at/above the threshold it
+  # was passed and 0 otherwise. HADOLINT_STUB_MODE selects
+  # the failure shapes (explode = exit 3 + stderr; garbage
+  # = exit 0, non-JSON); HADOLINT_STUB_LOG records the
+  # argv, pinning the invocation contract.
+  local T="$WORK/t-hadolint"
+  new_tooling "$T"
+  local ENG="$SRC/tools/hadolint_check.py"
+  local WRAP="$SRC/tools/checks/91-hadolint.sh"
+  local RB="$WORK/r-hadolint-bad" RI="$WORK/r-hadolint-info" \
+        RST="$WORK/r-hadolint-style" RC="$WORK/r-hadolint-clean" \
+        RN="$WORK/r-hadolint-none" RM="$WORK/r-hadolint-multi" \
+        RS="$WORK/r-hadolint-scope" RW="$WORK/r-hadolint-wdirty" \
+        RCFG="$WORK/r-hadolint-config"
+  # RB: base is docs only; the second commit adds a
+  # Dockerfile with a warning finding at line 1 (DL3006,
+  # untagged FROM) and an error finding at line 2
+  # (DL4000, MAINTAINER is deprecated).
+  new_repo "$RB" "$T"
+  echo "# notes" > "$RB/README.md"; commit "$RB" "docs: base"
+  cat > "$RB/Dockerfile" <<'EOF'
+FROM ubuntu
+MAINTAINER docker-team
+RUN apt-get update
+EOF
+  commit "$RB" "feat: add bad Dockerfile"
+  # RI: info only — apt-get install without
+  # --no-install-recommends is DL3015 (info): printed,
+  # never failing under the warning threshold.
+  git init -q -b main "$RI"; git -C "$RI" config user.email t@t; git -C "$RI" config user.name t
+  cat > "$RI/Dockerfile" <<'EOF'
+FROM ubuntu:22.04
+RUN apt-get update && apt-get install -y curl
+EOF
+  git -C "$RI" add -A; git -C "$RI" commit -qm "feat: info-only Dockerfile"
+  # RST: style only — a label key with an underscore is
+  # DL3048 (style): printed, never failing.
+  git init -q -b main "$RST"; git -C "$RST" config user.email t@t; git -C "$RST" config user.name t
+  cat > "$RST/Dockerfile" <<'EOF'
+FROM ubuntu:22.04
+LABEL my_label="x"
+EOF
+  git -C "$RST" add -A; git -C "$RST" commit -qm "feat: style-only Dockerfile"
+  # RC: clean — pinned base, recommends suppressed.
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  cat > "$RC/Dockerfile" <<'EOF'
+FROM ubuntu:22.04
+LABEL version="1.0"
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+EOF
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: clean Dockerfile"
+  # RN: docs only, two commits — nothing for the tier.
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo "# notes" > "$RN/README.md"; git -C "$RN" add -A; git -C "$RN" commit -qm "docs: one"
+  echo "# more notes" > "$RN/README.md"; git -C "$RN" add -A; git -C "$RN" commit -qm "docs: two"
+  # RM: one range adds every applicability spelling plus
+  # two non-matches — the count is exactly three.
+  git init -q -b main "$RM"; git -C "$RM" config user.email t@t; git -C "$RM" config user.name t
+  echo "# notes" > "$RM/README.md"; git -C "$RM" add -A; git -C "$RM" commit -qm "docs: base"
+  printf 'FROM ubuntu:22.04\n' > "$RM/Dockerfile"
+  mkdir -p "$RM/docker"
+  printf 'FROM ubuntu:22.04\n' > "$RM/docker/Dockerfile.dev"
+  printf 'FROM ubuntu:22.04\n' > "$RM/app.dockerfile"
+  printf 'FROM ubuntu:22.04\n' > "$RM/Dockerfile.txt"
+  echo "changed too" > "$RM/notes.txt"
+  git -C "$RM" add -A; git -C "$RM" commit -qm "feat: dockerfile variants"
+  # RS: the bad Dockerfile sits in the BASE commit; the
+  # range's own commit touches only notes — out of scope.
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  printf 'FROM ubuntu\n' > "$RS/Dockerfile"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: base with bad Dockerfile"
+  echo "notes" > "$RS/notes.txt"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "docs: notes only"
+  # RW: committed clean; the WORKING TREE (uncommitted)
+  # rewrites it bad — the tier grades blobs, so the
+  # uncommitted finding must not appear.
+  git init -q -b main "$RW"; git -C "$RW" config user.email t@t; git -C "$RW" config user.name t
+  printf 'FROM ubuntu:22.04\n' > "$RW/Dockerfile"
+  git -C "$RW" add -A; git -C "$RW" commit -qm "feat: clean Dockerfile"
+  printf 'FROM ubuntu\n' > "$RW/Dockerfile"
+  # RCFG: the bad Dockerfile plus a repo-committed
+  # .hadolint.yaml ignoring DL3006 — honoured in personal
+  # mode, refused in agent mode.
+  git init -q -b main "$RCFG"; git -C "$RCFG" config user.email t@t; git -C "$RCFG" config user.name t
+  printf 'FROM ubuntu\nRUN apt-get update\n' > "$RCFG/Dockerfile"
+  printf 'ignored:\n  - DL3006\n' > "$RCFG/.hadolint.yaml"
+  git -C "$RCFG" add -A; git -C "$RCFG" commit -qm "feat: bad Dockerfile with repo config"
+
+  # The stub engine, in the real engine's JSON shape.
+  local STUB="$WORK/hadolint-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/hadolint" <<'HADPYEOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+
+mode = os.environ.get("HADOLINT_STUB_MODE", "")
+if mode == "explode":
+    sys.stderr.write("stub hadolint exploded\n")
+    sys.exit(3)
+log = os.environ.get("HADOLINT_STUB_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\n")
+if mode == "garbage":
+    print("this is not json output")
+    sys.exit(0)
+
+threshold = "info"
+config = None
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("--format", "-f", "--failure-threshold", "-t"):
+        if a in ("--failure-threshold", "-t") and i + 1 < len(args):
+            threshold = args[i + 1]
+        i += 2
+        continue
+    if a in ("--config", "-c"):
+        if i + 1 < len(args):
+            config = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("--failure-threshold="):
+        threshold = a.split("=", 1)[1]
+        i += 1
+        continue
+    if a.startswith("--config="):
+        config = a.split("=", 1)[1]
+        i += 1
+        continue
+    if a.startswith("-"):
+        i += 1
+        continue
+    targets.append(a)
+    i += 1
+
+def ignored_codes(cfg_path):
+    if not cfg_path or not os.path.exists(cfg_path):
+        return set()
+    with open(cfg_path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    if "ignored" not in text:
+        return set()
+    return set(re.findall(r"(?:DL|SC)\d{3,4}", text))
+
+ignored = ignored_codes(config)
+if config is None:
+    for t in targets:
+        d = os.path.dirname(os.path.abspath(t))
+        while True:
+            for name in (".hadolint.yaml", ".hadolint.yml"):
+                cand = os.path.join(d, name)
+                if os.path.exists(cand):
+                    ignored |= ignored_codes(cand)
+            parent = os.path.dirname(d)
+            if parent == d or d == os.getcwd():
+                break
+            d = parent
+
+RANK = {"error": 0, "warning": 1, "info": 2, "style": 3}
+findings = []
+for path in targets:
+    if not os.path.exists(path):
+        continue
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    for n, line in enumerate(lines, 1):
+        code = level = msg = None
+        m = re.match(r"FROM\s+(\S+)\s*$", line.strip())
+        if m and ":" not in m.group(1) and "@" not in m.group(1) \
+                and m.group(1) != "scratch":
+            code, level, msg = "DL3006", "warning", \
+                "Always tag the version of an image explicitly"
+        elif line.strip().startswith("MAINTAINER"):
+            code, level, msg = "DL4000", "error", \
+                "MAINTAINER is deprecated"
+        elif "apt-get install" in line \
+                and "--no-install-recommends" not in line:
+            code, level, msg = "DL3015", "info", \
+                "Avoid additional packages by specifying --no-install-recommends"
+        elif line.strip().startswith("LABEL") and "_" in line:
+            code, level, msg = "DL3048", "style", \
+                "Invalid label key"
+        if code and code not in ignored:
+            findings.append({"file": path, "line": n,
+                             "column": 1, "code": code,
+                             "level": level, "message": msg})
+print(json.dumps(findings))
+if threshold in ("ignore", "none"):
+    sys.exit(0)
+sys.exit(1 if any(RANK[f["level"]] <= RANK[threshold]
+                  for f in findings) else 0)
+HADPYEOF
+  chmod +x "$STUB/hadolint"
+
+  # Applicability first (engine-independent): enumeration
+  # counts the Dockerfiles the range changes, by every
+  # spelling; a docs-only range counts zero and the
+  # wrapper passes quietly even with no engine anywhere.
+  python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "hadolint: the bad-Dockerfile range counts one" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RM" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "hadolint: Dockerfile, Dockerfile.* and *.dockerfile count, Dockerfile.txt and notes do not" "$OUT" "^3$"
+  python3 "$ENG" --repo "$RN" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_rc 0 "hadolint: listing a Dockerfile-free range exits 0" $?
+  expect_grep "hadolint: a Dockerfile-free range counts zero" "$OUT" "^0$"
+  ( cd "$RN" && "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: wrapper passes quietly with no Dockerfiles in range" $?
+  expect_grep "hadolint: wrapper names the empty scan set" "$OUT" "no Dockerfiles in range"
+
+  # Registration and pinning: the friendly name resolves
+  # as a BLOCKING tier, a near-miss is refused, an
+  # --advisory downgrade is offered (blocking class only),
+  # and the engine is pinned at the spike's version.
+  RK checks "$RB" >"$OUT" 2>&1
+  expect_rc 0 "hadolint: checks listing exits 0" $?
+  expect_grep "hadolint: checks listing shows the tier enabled" "$OUT" "hadolint: enabled"
+  expect_no_grep "hadolint: the tier is blocking, not report-first" "$OUT" "hadolint: enabled (report-first"
+  RK checks "$RB" --off hadolin >"$OUT" 2>&1
+  expect_rc_exact 2 "hadolint: a near-miss check name is refused" $?
+  expect_grep "hadolint: the refusal names the unknown check" "$OUT" "unknown check 'hadolin'"
+  RK checks "$RB" --advisory hadolint >"$OUT" 2>&1
+  expect_rc 0 "hadolint: --advisory on a blocking tier exits 0" $?
+  expect_grep "hadolint: the advisory listing shows the downgrade" "$OUT" "hadolint: ADVISORY"
+  RK checks "$RB" --blocking hadolint >"$OUT" 2>&1
+  expect_grep "hadolint: the engine is pinned in dependencies.txt" "$SRC/tools/dependencies.txt" "hadolint | binary | 2.16.1"
+
+  # The stub-engine verdicts: at/above the warning
+  # threshold fails, naming rule code + file + line;
+  # below it prints and passes; clean passes.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: a warning finding fails the check (blocking)" $?
+  expect_grep "hadolint: the warning finding names file, line and rule" "$OUT" "Dockerfile:1 DL3006"
+  expect_grep "hadolint: the error finding names file, line and rule" "$OUT" "Dockerfile:2 DL4000"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RI" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: info findings do not fail the check" $?
+  expect_grep "hadolint: the info finding still prints with its rule" "$OUT" "Dockerfile:2 DL3015"
+  expect_grep "hadolint: the info finding is labelled below-threshold" "$OUT" "info"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RST" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: style findings do not fail the check" $?
+  expect_grep "hadolint: the style finding still prints with its rule" "$OUT" "Dockerfile:2 DL3048"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RC" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: a clean Dockerfile passes" $?
+  expect_grep "hadolint: the clean run reports no findings" "$OUT" "no findings"
+  expect_no_grep "hadolint: the clean run names no rule codes" "$OUT" "DL30"
+  ( cd "$RB" && PATH="$STUB:$PATH" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: the wrapper fails on a warning finding" $?
+  expect_grep "hadolint: the wrapper surfaces the finding" "$OUT" "Dockerfile:1 DL3006"
+
+  # The invocation contract, from the stub's argv log:
+  # JSON format, the warning threshold flag, and ONLY the
+  # range's Dockerfiles — the same range's notes.txt and
+  # Dockerfile.txt are never handed to the engine.
+  : > "$WORK/hadolint-argv.log"
+  ( export PATH="$STUB:$PATH" HADOLINT_STUB_LOG="$WORK/hadolint-argv.log"; python3 "$T/tools/hadolint_check.py" --repo "$RM" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: the fixture tooling's engine runs on the stub" $?
+  expect_grep "hadolint: the engine is asked for JSON output" "$WORK/hadolint-argv.log" "--format json"
+  expect_grep "hadolint: the engine is passed the warning threshold" "$WORK/hadolint-argv.log" "--failure-threshold warning"
+  expect_grep "hadolint: the engine is handed the plain Dockerfile" "$WORK/hadolint-argv.log" "Dockerfile"
+  expect_grep "hadolint: the engine is handed the Dockerfile.* variant" "$WORK/hadolint-argv.log" "Dockerfile.dev"
+  expect_grep "hadolint: the engine is handed the *.dockerfile variant" "$WORK/hadolint-argv.log" "app.dockerfile"
+  expect_no_grep "hadolint: a changed non-Dockerfile is never handed to the engine" "$WORK/hadolint-argv.log" "notes.txt"
+  expect_no_grep "hadolint: Dockerfile.txt is never handed to the engine" "$WORK/hadolint-argv.log" "Dockerfile.txt"
+
+  # Scope: the range's changed Dockerfiles, read from
+  # committed blobs — an unchanged bad Dockerfile is out
+  # of scope, and an uncommitted bad rewrite is invisible.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RS" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: the out-of-range-Dockerfile run passes" $?
+  expect_grep "hadolint: a Dockerfile outside the range is not scanned" "$OUT" "no Dockerfiles in range"
+  expect_no_grep "hadolint: the unchanged Dockerfile's finding is never reported" "$OUT" "DL3006"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RW" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: the working-tree-dirty run passes" $?
+  expect_grep "hadolint: the committed-clean report stands" "$OUT" "no findings"
+  expect_no_grep "hadolint: an uncommitted finding is not reported (blobs, not the working tree)" "$OUT" "DL3006"
+
+  # Config: the repo's .hadolint.yaml is honoured in
+  # personal mode — the ignored rule's finding is gone —
+  # and refused in agent mode, where only the tooling
+  # checkout's config may speak.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RCFG" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: personal mode honours the repo's .hadolint.yaml" $?
+  expect_no_grep "hadolint: the repo-ignored rule is not reported in personal mode" "$OUT" "DL3006"
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$STUB:$PATH"; python3 "$T/tools/hadolint_check.py" --repo "$RCFG" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: agent mode does not honour the repo's .hadolint.yaml" $?
+  expect_grep "hadolint: agent mode reports the repo-suppressed finding" "$OUT" "Dockerfile:1 DL3006"
+  rm -f "$T/hooks/enforced.marker"
+
+  # An unreadable range: the engine exits 2, the wrapper
+  # fails closed — distinct from a rendered verdict.
+  python3 "$ENG" --repo "$RB" --range "nope..HEAD" >"$OUT" 2>&1
+  local range_rc=$?
+  if [ "$range_rc" -eq 2 ]; then ok "hadolint: an unreadable range exits 2"; else bad "hadolint: an unreadable range exits 2 (rc=$range_rc)"; fi
+  ( cd "$RB" && "$WRAP" "nope..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: the wrapper fails closed on an unreadable range" $?
+  expect_grep "hadolint: the wrapper says the range could not be read" "$OUT" "the range could not be read"
+
+  # Engine failure shapes are the tier failing to RUN,
+  # never findings: a non-{0,1} exit and unparseable
+  # output both fail closed with the reason named.
+  ( export PATH="$STUB:$PATH" HADOLINT_STUB_MODE=explode; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: a crashing engine fails the tier" $?
+  expect_grep "hadolint: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "hadolint: the crash surfaces the engine's own message" "$OUT" "stub hadolint exploded"
+  ( export PATH="$STUB:$PATH" HADOLINT_STUB_MODE=garbage; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: an unparseable report fails the tier" $?
+  expect_grep "hadolint: the unparseable report is a failure to run" "$OUT" "FAILED TO RUN"
+
+  # Missing binary (a PATH with no hadolint on it): with
+  # Dockerfiles changed it is a coverage gap in personal
+  # mode — failing closed with no terminal, accepted only
+  # by the explicit one-push opt-in, recorded for the
+  # stamp — and fails closed outright in agent mode and
+  # under the security profile. With no Dockerfiles the
+  # applicability rule still wins: quiet pass.
+  local NOBIN="$WORK/hadolint-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: missing binary with changed Dockerfiles fails closed (coverage gap)" $?
+  expect_grep "hadolint: the gap names the missing engine" "$OUT" "hadolint is not installed"
+  expect_grep "hadolint: the gap says it is failing closed" "$OUT" "failing closed"
+  : > "$WORK/hadolint-skips.txt"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 REPOKIT_REPORT_SKIPS="$WORK/hadolint-skips.txt" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: the one-push gap opt-in proceeds" $?
+  expect_grep "hadolint: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  expect_grep "hadolint: the accepted gap is recorded for the stamp" "$WORK/hadolint-skips.txt" "^hadolint"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/91-hadolint.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: agent mode with a missing binary fails closed" $?
+  expect_grep "hadolint: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "hadolint: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_CHECK_PROFILE=security "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint: the security profile with a missing binary fails closed" $?
+  expect_grep "hadolint: the security-profile failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint: missing binary is silent when there is nothing to scan" $?
+  expect_grep "hadolint: the nothing-to-scan line still prints" "$OUT" "no Dockerfiles in range"
+
+  # The verification stamp accounts for the new tier: a
+  # full-records report carries all eleven canonical
+  # checks, the stamp's pins carry the engine pin, and a
+  # FAILED hadolint record with no items of its own earns
+  # the synthesized attention item gate_report only
+  # creates for CANONICAL_CHECKS members.
+  local GR="$SRC/tools/gate_report.py"
+  local RB_RANGE; RB_RANGE=$(git -C "$RB" rev-parse HEAD~1)..$(git -C "$RB" rev-parse HEAD)
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_rc 0 "hadolint: the report renders with a hadolint record" $?
+  expect_grep "hadolint: the stamp's tool pins carry the engine pin" "$OUT" '"hadolint":'
+  printf 'range\t%s\ncheck\thadolint\tfailed\texit 1\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_grep "hadolint: a failed hadolint record earns the canonical attention item" "$OUT" "hadolint: the check failed -- its findings are in the check output above"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line (probed,
+  # the sast pattern — the sandbox git shim strips
+  # repokit.* config and may hide planted hooks).
+  git -C "$RB" config repokit.suite-probe "hadolint" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RB" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RB" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "hadolint" ] && grep -q "repo-tooling" "$RB/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RB" --off hadolint >"$OUT" 2>&1
+    expect_rc 0 "hadolint: --off exits 0" $?
+    RK checks "$RB" >"$OUT" 2>&1
+    expect_grep "hadolint: the listing shows the tier disabled" "$OUT" "hadolint: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RB" rev-parse HEAD)
+    ( cd "$RB" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RB-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "hadolint: a push with the tier disabled succeeds" $?
+    expect_grep "hadolint: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 91-hadolint.sh"
+    RK checks "$RB" --on hadolint >"$OUT" 2>&1
+    expect_rc 0 "hadolint: --on re-enables the tier" $?
+  else
+    skip "hadolint: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
+section_typos() {
+  # The typos tier (ns-26): the pinned typos 1.53.0
+  # (tools/dependencies.txt) over the text files the
+  # range CHANGES, driven by tools/typos_check.py under
+  # tools/checks/92-typos.sh — a BLOCKING tier: engine
+  # exit 2 (typos found) fails the check, naming file,
+  # line, the typo and its correction; exit 0 passes; ANY
+  # other exit is the tier failing to run (fail closed,
+  # never collapsed into "typos found"). Filename checking
+  # is ON. The scan grades the range's committed BLOBS,
+  # never the working tree; deleted files are not
+  # scanned. A repo _typos.toml is honoured in PERSONAL
+  # mode only (the osv arrangement), and exclusions need
+  # --force-exclude because the helper passes explicit
+  # paths. Most cases run against a stub `typos` on PATH:
+  # a small Python script with a four-word dictionary that
+  # emits the REAL engine's JSON-Lines shape ({"type":
+  # "typo", "path", "line_num", "typo", "corrections"} —
+  # filename findings carry no line_num) and the pinned
+  # exit codes. TYPOS_STUB_MODE selects the failure shapes
+  # (explode = exit 3 + stderr; garbage = exit 0,
+  # non-JSON; exit1 lives in the coordinator's held-back
+  # set); TYPOS_STUB_LOG records the argv, pinning the
+  # invocation contract.
+  local T="$WORK/t-typos"
+  new_tooling "$T"
+  local ENG="$SRC/tools/typos_check.py"
+  local WRAP="$SRC/tools/checks/92-typos.sh"
+  local RB="$WORK/r-typos-bad" RC="$WORK/r-typos-clean" \
+        RF="$WORK/r-typos-filename" RD="$WORK/r-typos-deleted" \
+        RX="$WORK/r-typos-excluded" RXN="$WORK/r-typos-excluded-nocfg" \
+        RTW="$WORK/r-typos-words" RS="$WORK/r-typos-scope" \
+        RN="$WORK/r-typos-none"
+  # RB: base is clean; the second commit adds notes.txt
+  # carrying teh at line 1 and recieve at line 3, plus a
+  # clean guide.md — the count is two changed text files.
+  new_repo "$RB" "$T"
+  echo "clean base" > "$RB/README.md"; commit "$RB" "docs: base"
+  printf 'teh quick fox\nall clean here\nwe recieve mail\n' > "$RB/notes.txt"
+  printf '# Guide\nall clean\n' > "$RB/guide.md"
+  commit "$RB" "feat: notes with typos"
+  # RC: clean text only.
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  printf 'the quick fox\nwe receive mail\n' > "$RC/notes.txt"
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: clean notes"
+  # RF: the typo is in the file's NAME; its contents are
+  # clean. Filename checking is on, so this fails.
+  git init -q -b main "$RF"; git -C "$RF" config user.email t@t; git -C "$RF" config user.name t
+  printf 'all clean contents\n' > "$RF/teh-notes.txt"
+  git -C "$RF" add -A; git -C "$RF" commit -qm "feat: typo filename"
+  # RD: the range DELETES the typo-carrying file and
+  # edits a clean one — deleted files are not scanned.
+  git init -q -b main "$RD"; git -C "$RD" config user.email t@t; git -C "$RD" config user.name t
+  printf 'teh old file\n' > "$RD/old.txt"
+  printf 'clean\n' > "$RD/keep.txt"
+  git -C "$RD" add -A; git -C "$RD" commit -qm "feat: base"
+  git -C "$RD" rm -q old.txt
+  printf 'clean and edited\n' > "$RD/keep.txt"
+  git -C "$RD" add -A; git -C "$RD" commit -qm "feat: delete the typo file"
+  # RX: a typo under a path the repo's _typos.toml
+  # excludes — with --force-exclude the exclusion holds
+  # even though the helper passes explicit paths. RXN is
+  # the same tree WITHOUT the config: the typo reports.
+  git init -q -b main "$RX"; git -C "$RX" config user.email t@t; git -C "$RX" config user.name t
+  mkdir -p "$RX/excluded"
+  printf 'teh excluded file\n' > "$RX/excluded/skip.txt"
+  printf '[files]\nextend-exclude = ["excluded/**"]\n' > "$RX/_typos.toml"
+  git -C "$RX" add -A; git -C "$RX" commit -qm "feat: excluded typo"
+  git init -q -b main "$RXN"; git -C "$RXN" config user.email t@t; git -C "$RXN" config user.name t
+  mkdir -p "$RXN/excluded"
+  printf 'teh excluded file\n' > "$RXN/excluded/skip.txt"
+  git -C "$RXN" add -A; git -C "$RXN" commit -qm "feat: unexcluded typo"
+  # RTW: the repo's _typos.toml blesses teh as a word
+  # (extend-words teh = "teh") — honoured in personal
+  # mode. (The agent-mode refusal of this same fixture
+  # lives in the coordinator's held-back set.)
+  git init -q -b main "$RTW"; git -C "$RTW" config user.email t@t; git -C "$RTW" config user.name t
+  printf 'teh blessed word\n' > "$RTW/notes.txt"
+  printf '[default.extend-words]\nteh = "teh"\n' > "$RTW/_typos.toml"
+  git -C "$RTW" add -A; git -C "$RTW" commit -qm "feat: blessed word"
+  # RS: the typo sits in the BASE commit's legacy.txt;
+  # the range's own commit adds only clean notes — out
+  # of the range's scope, so out of the report.
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  printf 'teh legacy file\n' > "$RS/legacy.txt"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: base with typo"
+  printf 'all clean\n' > "$RS/notes.txt"
+  git -C "$RS" add -A; git -C "$RS" commit -qm "feat: clean addition"
+  # RN: the range changes only a binary file — no changed
+  # text files, so the tier does not apply at all.
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  echo "base" > "$RN/README.md"; git -C "$RN" add -A; git -C "$RN" commit -qm "docs: base"
+  printf 'PK\003\004\000\000binary teh bytes\000' > "$RN/logo.bin"
+  git -C "$RN" add -A; git -C "$RN" commit -qm "feat: binary only"
+
+  # The stub engine, in the real engine's JSON-Lines
+  # shape and exit-code discipline.
+  local STUB="$WORK/typos-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/typos" <<'TYPPYEOF'
+#!/usr/bin/env python3
+import fnmatch, json, os, re, sys
+
+mode = os.environ.get("TYPOS_STUB_MODE", "")
+if mode == "explode":
+    sys.stderr.write("stub typos exploded\n")
+    sys.exit(3)
+if mode == "exit1":
+    sys.stderr.write("stub typos internal error\n")
+    sys.exit(1)
+log = os.environ.get("TYPOS_STUB_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(" ".join(sys.argv[1:]) + "\n")
+if mode == "garbage":
+    print("this is not json lines output")
+    sys.exit(0)
+
+DICT = {"teh": "the", "recieve": "receive",
+        "adress": "address", "seperate": "separate"}
+config = None
+force_exclude = False
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        targets.extend(args[i + 1:])
+        break
+    if a in ("--format", "--config", "-c"):
+        if a in ("--config", "-c") and i + 1 < len(args):
+            config = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("--config="):
+        config = a.split("=", 1)[1]
+        i += 1
+        continue
+    if a == "--force-exclude":
+        force_exclude = True
+        i += 1
+        continue
+    if a.startswith("-"):
+        i += 1
+        continue
+    targets.append(a)
+    i += 1
+
+excludes = []
+blessed = set()
+cfg_text = ""
+if config and os.path.exists(config):
+    with open(config, encoding="utf-8", errors="replace") as fh:
+        cfg_text = fh.read()
+if not cfg_text:
+    for t in targets:
+        d = os.path.dirname(os.path.abspath(t))
+        while True:
+            for name in ("_typos.toml", "typos.toml",
+                         ".typos.toml"):
+                cand = os.path.join(d, name)
+                if os.path.exists(cand):
+                    with open(cand, encoding="utf-8",
+                              errors="replace") as fh:
+                        cfg_text = fh.read()
+                    break
+            if cfg_text:
+                break
+            parent = os.path.dirname(d)
+            if parent == d or d == os.getcwd():
+                break
+            d = parent
+m = re.search(r"extend-exclude\s*=\s*\[([^\]]*)\]", cfg_text)
+if m:
+    excludes = re.findall(r'"([^"]+)"', m.group(1))
+m = re.search(r"extend-words\](.*?)(?:\n\[|\Z)", cfg_text, re.S)
+if m:
+    for word, corr in re.findall(
+            r'(\w+)\s*=\s*"([^"]*)"', m.group(1)):
+        if word == corr:
+            blessed.add(word)
+
+def excluded(path):
+    if not force_exclude:
+        return False
+    rel = os.path.relpath(path, os.getcwd())
+    for g in excludes:
+        if g.endswith("/**") and rel.startswith(g[:-3]):
+            return True
+        if fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(
+                os.path.basename(path), g):
+            return True
+    return False
+
+findings = []
+for path in targets:
+    if not os.path.exists(path) or excluded(path):
+        continue
+    base = os.path.basename(path)
+    for tok in re.split(r"[^A-Za-z]+", base):
+        w = tok.lower()
+        if w in DICT and w not in blessed:
+            findings.append({"type": "typo", "path": path,
+                             "byte_offset": 0, "typo": w,
+                             "corrections": [DICT[w]],
+                             "filename": True})
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().splitlines()
+    for n, line in enumerate(lines, 1):
+        for tok in re.findall(r"[A-Za-z]+", line):
+            w = tok.lower()
+            if w in DICT and w not in blessed:
+                findings.append({"type": "typo", "path": path,
+                                 "line_num": n,
+                                 "byte_offset": 0, "typo": w,
+                                 "corrections": [DICT[w]]})
+for f in findings:
+    print(json.dumps(f))
+sys.exit(2 if findings else 0)
+TYPPYEOF
+  chmod +x "$STUB/typos"
+
+  # Applicability first (engine-independent): enumeration
+  # counts the range's changed TEXT files; a binary-only
+  # range counts zero and the wrapper passes quietly even
+  # with no engine anywhere.
+  python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "typos: the typo range counts two changed text files" "$OUT" "^2$"
+  python3 "$ENG" --repo "$RN" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_rc 0 "typos: listing a binary-only range exits 0" $?
+  expect_grep "typos: a binary-only range counts zero text files" "$OUT" "^0$"
+  ( cd "$RN" && "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: wrapper passes quietly with no changed text files" $?
+  expect_grep "typos: wrapper names the empty scan set" "$OUT" "no changed text files in range"
+
+  # Registration and pinning: the friendly name resolves
+  # as a BLOCKING tier, a near-miss is refused, and the
+  # engine is pinned at the spike's version.
+  RK checks "$RB" >"$OUT" 2>&1
+  expect_rc 0 "typos: checks listing exits 0" $?
+  expect_grep "typos: checks listing shows the tier enabled" "$OUT" "typos: enabled"
+  expect_no_grep "typos: the tier is blocking, not report-first" "$OUT" "typos: enabled (report-first"
+  RK checks "$RB" --off typo >"$OUT" 2>&1
+  expect_rc_exact 2 "typos: a near-miss check name is refused" $?
+  expect_grep "typos: the refusal names the unknown check" "$OUT" "unknown check 'typo'"
+  expect_grep "typos: the engine is pinned in dependencies.txt" "$SRC/tools/dependencies.txt" "typos | binary | 1.53.0"
+
+  # The stub-engine verdicts: exit 2 from the engine is a
+  # failed check naming file, line, typo and correction;
+  # clean text passes.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: found typos fail the check (blocking)" $?
+  expect_grep "typos: the first finding names file and line" "$OUT" "notes.txt:1"
+  expect_grep "typos: the first finding names the typo" "$OUT" "teh"
+  expect_grep "typos: the first finding names its correction" "$OUT" "the"
+  expect_grep "typos: the second finding names file and line" "$OUT" "notes.txt:3"
+  expect_grep "typos: the second finding names typo and correction" "$OUT" "recieve"
+  expect_no_grep "typos: the clean file in the range is never named" "$OUT" "guide.md"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RC" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: clean text passes" $?
+  expect_grep "typos: the clean run reports no typos" "$OUT" "no typos"
+  ( cd "$RB" && PATH="$STUB:$PATH" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: the wrapper fails when typos are found" $?
+  expect_grep "typos: the wrapper surfaces the finding" "$OUT" "notes.txt:1"
+
+  # Filename checking is ON: a typo in a changed file's
+  # NAME is reported even with clean contents.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RF" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: a typo in a filename fails the check" $?
+  expect_grep "typos: the filename finding names the file" "$OUT" "teh-notes.txt"
+  expect_grep "typos: the filename finding is labelled a filename finding" "$OUT" "filename"
+  expect_grep "typos: the filename finding names the typo" "$OUT" "teh"
+
+  # Deleted files are not scanned: the range that deletes
+  # the typo file passes, and the engine is never handed
+  # the deleted path.
+  : > "$WORK/typos-del-argv.log"
+  ( export PATH="$STUB:$PATH" TYPOS_STUB_LOG="$WORK/typos-del-argv.log"; python3 "$ENG" --repo "$RD" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: a range deleting the typo file passes" $?
+  expect_grep "typos: the deletion run reports no typos" "$OUT" "no typos"
+  expect_no_grep "typos: the deleted file's typo is not reported" "$OUT" "teh"
+  expect_no_grep "typos: the deleted path is never handed to the engine" "$WORK/typos-del-argv.log" "old.txt"
+
+  # The invocation contract, from the stub's argv log:
+  # JSON format, --force-exclude, and ONLY the range's
+  # existing changed files — the scope repo's unchanged
+  # legacy.txt is never handed over and never reported.
+  : > "$WORK/typos-argv.log"
+  ( export PATH="$STUB:$PATH" TYPOS_STUB_LOG="$WORK/typos-argv.log"; python3 "$T/tools/typos_check.py" --repo "$RS" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: the out-of-range-typo run passes" $?
+  expect_grep "typos: a typo outside the range is not reported" "$OUT" "no typos"
+  expect_no_grep "typos: the unchanged file's typo never surfaces" "$OUT" "teh"
+  expect_grep "typos: the engine is asked for JSON output" "$WORK/typos-argv.log" "--format json"
+  expect_grep "typos: the engine is passed --force-exclude" "$WORK/typos-argv.log" "--force-exclude"
+  expect_grep "typos: the engine is handed the changed file" "$WORK/typos-argv.log" "notes.txt"
+  expect_no_grep "typos: the unchanged file is never handed to the engine" "$WORK/typos-argv.log" "legacy.txt"
+
+  # Exclusions: the repo's extend-exclude holds in
+  # personal mode BECAUSE --force-exclude is passed (the
+  # stub, like the real engine, reports an explicitly
+  # passed path unless forced) — the same tree without
+  # the config fails, proving the config did the work.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RX" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: an excluded path's typo is not reported" $?
+  expect_grep "typos: the exclusion run reports no typos" "$OUT" "no typos"
+  expect_no_grep "typos: the excluded file is never named" "$OUT" "skip.txt"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RXN" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: the same path without the exclusion config fails" $?
+  expect_grep "typos: the unexcluded finding names the file" "$OUT" "skip.txt"
+
+  # Config: the repo's extend-words blessing is honoured
+  # in personal mode.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RTW" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: personal mode honours the repo's _typos.toml" $?
+  expect_grep "typos: the blessed word is not reported in personal mode" "$OUT" "no typos"
+
+  # An unreadable range: the engine exits 2, the wrapper
+  # fails closed — distinct from a rendered verdict.
+  python3 "$ENG" --repo "$RB" --range "nope..HEAD" >"$OUT" 2>&1
+  local range_rc=$?
+  if [ "$range_rc" -eq 2 ]; then ok "typos: an unreadable range exits 2"; else bad "typos: an unreadable range exits 2 (rc=$range_rc)"; fi
+  ( cd "$RB" && "$WRAP" "nope..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: the wrapper fails closed on an unreadable range" $?
+  expect_grep "typos: the wrapper says the range could not be read" "$OUT" "the range could not be read"
+
+  # Engine failure shapes are the tier failing to RUN,
+  # never findings: exit 3 and unparseable output both
+  # fail closed with the reason named, and neither is
+  # reported as typos found.
+  ( export PATH="$STUB:$PATH" TYPOS_STUB_MODE=explode; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: a crashing engine fails the tier" $?
+  expect_grep "typos: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "typos: the crash surfaces the engine's own message" "$OUT" "stub typos exploded"
+  expect_no_grep "typos: a crash is never reported as typos found" "$OUT" "notes.txt:1"
+  ( export PATH="$STUB:$PATH" TYPOS_STUB_MODE=garbage; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: an unparseable report fails the tier" $?
+  expect_grep "typos: the unparseable report is a failure to run" "$OUT" "FAILED TO RUN"
+
+  # Missing binary (a PATH with no typos on it): with
+  # changed text files it is a coverage gap in personal
+  # mode — failing closed with no terminal, accepted only
+  # by the explicit one-push opt-in, recorded for the
+  # stamp — and fails closed outright in agent mode and
+  # under the security profile. With no changed text
+  # files the applicability rule still wins: quiet pass.
+  local NOBIN="$WORK/typos-nobin"; mkdir -p "$NOBIN"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: missing binary with changed text files fails closed (coverage gap)" $?
+  expect_grep "typos: the gap names the missing engine" "$OUT" "typos is not installed"
+  expect_grep "typos: the gap says it is failing closed" "$OUT" "failing closed"
+  : > "$WORK/typos-skips.txt"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_ALLOW_COVERAGE_GAPS=1 REPOKIT_REPORT_SKIPS="$WORK/typos-skips.txt" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: the one-push gap opt-in proceeds" $?
+  expect_grep "typos: the opt-in is reported as an accepted skip" "$OUT" "accepted for this push via REPOKIT_ALLOW_COVERAGE_GAPS"
+  expect_grep "typos: the accepted gap is recorded for the stamp" "$WORK/typos-skips.txt" "^typos"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_AGENT_MODE=1 "$T/tools/checks/92-typos.sh" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: agent mode with a missing binary fails closed" $?
+  expect_grep "typos: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  expect_no_grep "typos: agent mode never routes through the gap helper" "$OUT" "coverage gap"
+  ( cd "$RB" && setsid env PATH="$NOBIN:/usr/bin:/bin" REPOKIT_CHECK_PROFILE=security "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos: the security profile with a missing binary fails closed" $?
+  expect_grep "typos: the security-profile failure names the supervisor's duty" "$OUT" "the supervisor must install"
+  ( cd "$RN" && setsid env PATH="$NOBIN:/usr/bin:/bin" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos: missing binary is silent when there is nothing to scan" $?
+  expect_grep "typos: the nothing-to-scan line still prints" "$OUT" "no changed text files in range"
+
+  # The verification stamp accounts for the new tier: a
+  # full-records report renders, the stamp's pins carry
+  # the engine pin, and a FAILED typos record with no
+  # items of its own earns the synthesized attention item
+  # gate_report only creates for CANONICAL_CHECKS
+  # members.
+  local GR="$SRC/tools/gate_report.py"
+  local RB_RANGE; RB_RANGE=$(git -C "$RB" rev-parse HEAD~1)..$(git -C "$RB" rev-parse HEAD)
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_rc 0 "typos: the report renders with a typos record" $?
+  expect_grep "typos: the stamp's tool pins carry the engine pin" "$OUT" '"typos":'
+  printf 'range\t%s\ncheck\ttypos\tfailed\texit 1\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+    python3 "$GR" --repo "$RB" >"$OUT" 2>&1
+  expect_grep "typos: a failed typos record earns the canonical attention item" "$OUT" "typos: the check failed -- its findings are in the check output above"
+
+  # Disabled via the standard --off mechanism: the CLI
+  # round-trip and the dispatcher's skip line (probed,
+  # the sast pattern — the sandbox git shim strips
+  # repokit.* config and may hide planted hooks).
+  git -C "$RB" config repokit.suite-probe "typos" 2>/dev/null
+  local probe_back; probe_back=$(git -C "$RB" config --get repokit.suite-probe 2>/dev/null || true)
+  git -C "$RB" rev-parse --git-common-dir >/dev/null 2>&1
+  if [ "$probe_back" = "typos" ] && grep -q "repo-tooling" "$RB/.git/hooks/pre-push" 2>/dev/null; then
+    RK checks "$RB" --off typos >"$OUT" 2>&1
+    expect_rc 0 "typos: --off exits 0" $?
+    RK checks "$RB" >"$OUT" 2>&1
+    expect_grep "typos: the listing shows the tier disabled" "$OUT" "typos: DISABLED"
+    local tip zeros=0000000000000000000000000000000000000000
+    tip=$(git -C "$RB" rev-parse HEAD)
+    ( cd "$RB" && printf 'refs/heads/main %s refs/heads/main %s\n' "$tip" "$zeros" | ./.git/hooks/pre-push origin "$RB-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "typos: a push with the tier disabled succeeds" $?
+    expect_grep "typos: the dispatcher reports the disabled skip" "$OUT" "check skipped (disabled in this repo): 92-typos.sh"
+    RK checks "$RB" --on typos >"$OUT" 2>&1
+    expect_rc 0 "typos: --on re-enables the tier" $?
+  else
+    skip "typos: --off cases (CLI round-trip + dispatcher skip) — the sandbox git shim strips repokit.* config or hid the planted hook"
+  fi
+}
+
 section_report() {
   # The ns-24 review report + ns-25 verification stamp
   # (ns-29 v0.5 build item 5). Module-level cases drive
@@ -2881,13 +4086,13 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
 PYEOF
   }
   local RECORDS_ALL
-  RECORDS_ALL=$(printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\n' "$RANGE")
+  RECORDS_ALL=$(printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RANGE")
   printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
   expect_rc 0 "report: the module renders a full-records report" $?
   expect_grep "report: header slots print as not provided locally" "$OUT" "intent: NOT PROVIDED"
   stamp_facts
-  expect_grep "report: the stamp accounts for all eight checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+  expect_grep "report: the stamp accounts for all eleven checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
   expect_grep "report: the stamp names the range tip as its commit" "$FACTS" "commit=$HEAD"
   expect_grep "report: the stamp records that verification ran" "$FACTS" "verification=ran"
   expect_grep "report: the decisions excerpt names the touched ADR and its title" "$OUT" "ADR-001 -- Report fixtures decide mechanically"
@@ -3008,7 +4213,7 @@ PYEOF
     expect_rc 0 "report: a clean push through the dispatcher passes" $?
     expect_grep "report: the dispatcher prints the review report" "$OUT" "review report (ns-24)"
     stamp_facts
-    expect_grep "report: the dispatcher's stamp accounts for all eight" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+    expect_grep "report: the dispatcher's stamp accounts for all eleven" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
     expect_grep "report: the dispatcher's stamp shows every check passed" "$FACTS" "check:complexity=passed"
     # Security profile: the other six are skips with the
     # profile reason, on the record.
@@ -3036,7 +4241,7 @@ PYEOF
     expect_rc 1 "report: an empty gate still fails the push" $?
     expect_grep "report: an empty gate's stamp says NO VERIFICATION RAN" "$OUT" "NO VERIFICATION RAN"
     stamp_facts
-    expect_grep "report: an empty gate still accounts for all eight" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity"
+    expect_grep "report: an empty gate still accounts for all eleven" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
     # Agent mode: the stamp is assembled from the gate's own
     # observations -- a forged items path from the shell and
     # a claim file in the pushed tree move nothing.
@@ -3508,11 +4713,11 @@ PYEOF
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
   expect_grep "map: a stale map is noted loudly" "$OUT" "map: STALE"
   expect_grep "map: the staleness note names the remedy" "$OUT" "regenerate with \`repo-kit map\`"
-  # The stamp still accounts for exactly the eight
+  # The stamp still accounts for exactly the eleven
   # canonical checks -- the map is not a check.
-  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
-  expect_grep "map: the stamp still accounts for eight checks" "$OUT" "checks: 8 accounted for"
+  expect_grep "map: the stamp still accounts for eleven checks" "$OUT" "checks: 11 accounted for"
   # Budget: one character less than the full map forces a
   # cut; the note names what was cut (web -- least shared,
   # last in shared-first order), the shared lib section
@@ -3628,30 +4833,33 @@ PYEOF
   expect_grep "map refresh: self-gate runs the unit from the tooling checkout" "$SRC/.github/workflows/self-gate.yml" ".repo-tooling/tools/map_refresh.py"
   local C4="$WORK/pincopy4"; mkdir -p "$C4"
   cp -r "$SRC"/. "$C4"/ 2>/dev/null; rm -rf "$C4/.git" "$C4/review" "$C4/tools/__pycache__"
-  # Derive the ref to drift from the copied template —
-  # never hardcode the current release. (The hardcoded
-  # v0.5.0 literal went stale when the 0.5.1 close-out
-  # bumped the template: the plant's assert failed
-  # unchecked, no drift was planted, and the case failed
-  # downstream as an rc mismatch — CI, 2026-12-08.) The
-  # pattern is the one check_pins itself reads.
+  # Derive, don't hardcode (v0.5.1 CI diagnosis, reconciled
+  # into this branch in the ns-47 fix pass): the plant used
+  # to replace the literal string "ref: v0.5.0"; the 0.5.1
+  # close-out bumped the template ref, the plant's assert
+  # failed silently (heredoc exit status unchecked), no
+  # drift was planted, and the case failed downstream as an
+  # rc mystery on the owner's CI run. The plant now reads
+  # the CURRENT ref out of the copied template — the same
+  # repository/ref pattern check_pins itself matches — and
+  # replaces that, and the shell asserts the plant landed.
   python3 - "$C4/templates/workflows/gate.yml" <<'PYEOF'
 import re, sys
 p = sys.argv[1]
 text = open(p).read()
-pat = re.compile(r"(repository:\s*ultimaventures/pareto-repo-kit\s*\n"
-                 r"\s*ref:\s*)(v[\d.]+)")
-assert pat.search(text), "map-refresh tooling ref not found"
-open(p, "w").write(pat.sub(r"\g<1>v0.0.0", text, count=1))
+m = re.search(r"(repository: ultimaventures/pareto-repo-kit\n"
+              r"\s+ref: )(v[\d.]+)", text)
+assert m, "no map-refresh ref found in the copied template"
+open(p, "w").write(text[:m.start(2)] + "v0.0.0" + text[m.end(2):])
 PYEOF
-  if grep -q "ref: v0.0.0" "$C4/templates/workflows/gate.yml"; then
-    ok "map refresh: the drift plant landed"
-  else bad "map refresh: the drift plant landed"; fi
+  local plant_rc=$?
+  if [ "$plant_rc" -eq 0 ] && grep -q "ref: v0.0.0" "$C4/templates/workflows/gate.yml"; then
+    ok "map refresh: the drift plant lands (derived from the template's current ref)"
+  else
+    bad "map refresh: the drift plant lands (derived from the template's current ref)"
+  fi
   python3 "$C4/tools/check_pins.py" >"$OUT" 2>&1
   expect_rc 1 "map refresh: a drifted map-refresh ref is caught" $?
-  # The FAIL form, not the bare label: check_pins prints
-  # the label on success too, so the bare-label grep
-  # passed vacuously when no drift was planted.
   expect_grep "map refresh: the drift failure names the map-refresh ref" "$OUT" "FAIL - map-refresh tooling ref (gate caller template)"
 }
 
@@ -4065,12 +5273,16 @@ PYEOF
     expect_grep "advisory: the stored listing shows hygiene advisory" "$OUT" "hygiene: ADVISORY"
     ( cd "$R" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$R-remote.git" ) >"$OUT" 2>&1
     expect_rc 0 "advisory: a push failing only an advisory check proceeds" $?
-    # The finding's wording belongs to whichever hygiene
-    # driver ran (primary: "Merge conflict string ...";
-    # fallback: "... merge-conflict marker."); both print
-    # the fixture's path, so assert on that. (The old
-    # "conflict marker" expectation only matched the
-    # fallback driver — CI runs the primary. 2026-12-08.)
+    # The finding's presence is asserted on the fixture's
+    # filename, which BOTH hygiene drivers print (v0.5.1 CI
+    # diagnosis, reconciled here in the ns-47 fix pass):
+    # this case used to grep "conflict marker" — the
+    # FALLBACK driver's prose; CI installs the pinned
+    # pre-commit-hooks package, so the PRIMARY driver runs
+    # and reports "Merge conflict string '<<<<<<<' found"
+    # against the same path. The intent — the advisory
+    # check ran and visibly reported its finding — is
+    # driver-independent only on the path.
     expect_grep "advisory: the check still ran and reported its finding" "$OUT" "conflicted.txt"
     expect_grep "advisory: the dispatcher names the advisory outcome" "$OUT" "check advisory: 30-file-hygiene.sh failed (exit 1)"
     expect_grep "advisory: the report records advisory-with-findings" "$OUT" "hygiene: advisory-with-findings"
@@ -4116,9 +5328,1115 @@ PYEOF
   fi
 }
 
+section_selfmod() {
+  # ns-19: the self-modification escalation check. A
+  # path-analysis step over the COMMITTED range (helper
+  # tools/self_modification.py, callable standalone like
+  # the other *_check.py engines: --repo/--range, plus
+  # --list printing the number of matched paths) classifies
+  # changed paths against the self-judging set — the paths
+  # whose change can modify the check that judges the
+  # change itself:
+  #   .github/workflows/**            (gate workflow)
+  #   repo-kit.toml                   (gate configuration)
+  #   osv-scanner.toml, .hadolint.yaml, .hadolint.yml,
+  #   _typos.toml, typos.toml, .typos.toml, .jscpd.json,
+  #   .coderabbit.yaml, pyproject.toml  at the repo ROOT
+  #                                   (check configuration)
+  #   hooks/** (gate hook), tools/** (gate tool),
+  #   install/** (gate installer), tests/** (gate tests)
+  #   — the tooling-repo paths; they apply only when the
+  #   pushed repo is recognisably a tooling checkout (its
+  #   tree carries the kit's marker files, install/repo-kit
+  #   + hooks/pre-push, at the range tip or base — ns-47
+  #   fix pass, finding 2); in any other repo those
+  #   directories are ordinary project files.
+  # Each matched path prints one escalation line naming the
+  # path and the set it matched:
+  #   self-modification: <path> (<set>) — mandatory human review
+  # and the engine exits 1; a clean range prints
+  # "self-modification: no self-modifying paths in range"
+  # and exits 0; an unreadable range exits 2, failing
+  # closed (the other engines' shape). This is NOT a
+  # twelfth canonical check: the ns-24 report carries the
+  # escalation in its attention section, and the ns-25
+  # stamp records it as fields of their own
+  # (self_modification: true/false, self_modification_paths:
+  # [...]) alongside the eleven canonical check records —
+  # never as a check record, never as a tier pass/fail.
+  # PERSONAL mode: the escalation lines print loudly and
+  # the push PROCEEDS (the owner is the human reviewer;
+  # personal mode never gets harder). AGENT mode: the push
+  # is BLOCKED with the escalation message, and a one-push
+  # override allowance — present and otherwise valid —
+  # does NOT bypass the block. Classification reads the
+  # committed range's path list, never the working tree:
+  # an uncommitted workflow edit does not escalate, a
+  # committed one escalates even if the working tree has
+  # since been reverted, and a DELETED workflow file still
+  # counts (a deletion modifies the judging surface).
+  local T="$WORK/t-selfmod"
+  new_tooling "$T"
+  local ENG="$SRC/tools/self_modification.py"
+  local FACTS="$WORK/selfmod-facts.txt"
+  stamp_facts() {
+    python3 - "$OUT" <<'PYEOF' > "$FACTS"
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "stamp-json: " in line:
+        doc = json.loads(line.split("stamp-json: ", 1)[1])
+        print("mode=" + doc["mode"])
+        print("verification=" + doc["verification"])
+        print("checks=" + ",".join(c["name"] for c in doc["checks"]))
+        print("selfmod=" + str(doc.get("self_modification")).lower())
+        print("selfmod_paths=" + ",".join(doc.get("self_modification_paths") or []))
+        break
+PYEOF
+  }
+
+  # --- The standalone engine, over sequential commits in
+  # one repo; each case's range is HEAD~1..HEAD unless the
+  # case says otherwise.
+  local RA="$WORK/r-selfmod-a"
+  new_repo "$RA" "$T"
+  mkdir -p "$RA/src"
+  printf 'def app():\n    return 1\n' > "$RA/src/app.py"
+  echo "# readme" > "$RA/README.md"
+  commit "$RA" "feat: base"
+  printf 'def app():\n    return 2\n' > "$RA/src/app.py"
+  echo "# readme v2" > "$RA/README.md"
+  commit "$RA" "feat: ordinary change"
+  local C_ORD; C_ORD=$(git -C "$RA" rev-parse HEAD)
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_rc 0 "selfmod: listing an ordinary range exits 0" $?
+  expect_grep "selfmod: an ordinary range counts zero" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc 0 "selfmod: an ordinary range exits 0 (src/app.py, README never trigger)" $?
+  expect_grep "selfmod: a clean range says so" "$OUT" "self-modification: no self-modifying paths in range"
+  expect_no_grep "selfmod: a clean range prints no escalation line" "$OUT" "self-modification: src"
+  # A gate workflow path escalates, naming path and set.
+  mkdir -p "$RA/.github/workflows"
+  printf 'name: gate\non: [push]\n' > "$RA/.github/workflows/gate.yml"
+  commit "$RA" "ci: add gate workflow"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: a workflow range counts one" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a workflow change escalates (exit 1)" $?
+  expect_grep "selfmod: the escalation line names the path and its set" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  expect_grep "selfmod: the escalation line demands human review" "$OUT" "mandatory human review"
+  # The fixture tooling's own copy of the helper (the
+  # tooling checkout is what the gate actually runs).
+  python3 "$T/tools/self_modification.py" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: the tooling copy of the helper escalates too" $?
+  expect_grep "selfmod: the tooling copy names the workflow" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  # Mixed range: ordinary + workflow — only the workflow
+  # file escalates.
+  printf 'def util():\n    return 3\n' > "$RA/src/util.py"
+  printf 'name: release\non: [push]\n' > "$RA/.github/workflows/release.yml"
+  commit "$RA" "feat: util plus release workflow"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: a mixed range counts only the workflow file" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_grep "selfmod: the mixed range escalates on the workflow file" "$OUT" "self-modification: .github/workflows/release.yml (gate workflow)"
+  expect_no_grep "selfmod: the mixed range does not escalate on the ordinary file" "$OUT" "self-modification: src/util.py"
+  # A multi-commit range counts each matched path once.
+  python3 "$ENG" --repo "$RA" --range "$C_ORD..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: a two-workflow range counts two" "$OUT" "^2$"
+  # A workflow nested below .github/workflows/ matches too.
+  mkdir -p "$RA/.github/workflows/nested"
+  printf 'name: deep\non: [push]\n' > "$RA/.github/workflows/nested/deep.yml"
+  commit "$RA" "ci: nested workflow"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a nested workflow path escalates" $?
+  expect_grep "selfmod: the nested path is named" "$OUT" "self-modification: .github/workflows/nested/deep.yml (gate workflow)"
+  # The gate's repo config.
+  printf '[gate]\n' > "$RA/repo-kit.toml"
+  commit "$RA" "chore: gate config"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: repo-kit.toml escalates" $?
+  expect_grep "selfmod: repo-kit.toml is named as gate configuration" "$OUT" "self-modification: repo-kit.toml (gate configuration)"
+  # Every documented root check-config name, one commit
+  # each: each escalates as check configuration.
+  local cfg
+  for cfg in osv-scanner.toml .hadolint.yaml .hadolint.yml \
+             _typos.toml typos.toml .typos.toml .jscpd.json \
+             .coderabbit.yaml pyproject.toml; do
+    printf '# check config\n' > "$RA/$cfg"
+    commit "$RA" "chore: add $cfg"
+    python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc_exact 1 "selfmod: root $cfg escalates" $?
+    expect_grep "selfmod: $cfg is named as check configuration" "$OUT" "self-modification: $cfg (check configuration)"
+  done
+  # The tooling-repo paths, one commit each. First RA
+  # gains the kit's marker files, so the prefix cases below
+  # run in a recognisably-tooling repo (ns-47 fix pass,
+  # finding 2: the prefixes no longer classify in a
+  # marker-less repo). No case asserts on the markers
+  # commit's own range.
+  mkdir -p "$RA/install" "$RA/hooks"
+  echo "# installer" > "$RA/install/repo-kit"
+  echo "# hook" > "$RA/hooks/pre-push"
+  commit "$RA" "chore: tooling markers"
+  mkdir -p "$RA/hooks" "$RA/tools" "$RA/install" "$RA/tests"
+  echo "# hook v2" > "$RA/hooks/pre-push"
+  commit "$RA" "chore: hook change"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a hooks/ change escalates" $?
+  expect_grep "selfmod: the hook path is named as gate hook" "$OUT" "self-modification: hooks/pre-push (gate hook)"
+  echo "# tool v2" > "$RA/tools/gate_report.py"
+  commit "$RA" "chore: tool change"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a tools/ change escalates" $?
+  expect_grep "selfmod: the tool path is named as gate tool" "$OUT" "self-modification: tools/gate_report.py (gate tool)"
+  echo "# installer v2" > "$RA/install/repo-kit"
+  commit "$RA" "chore: installer change"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: an install/ change escalates" $?
+  expect_grep "selfmod: the installer path is named as gate installer" "$OUT" "self-modification: install/repo-kit (gate installer)"
+  echo "# tests v2" > "$RA/tests/run_tests.sh"
+  commit "$RA" "chore: test change"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a tests/ change escalates" $?
+  expect_grep "selfmod: the test path is named as gate tests" "$OUT" "self-modification: tests/run_tests.sh (gate tests)"
+  # Lookalikes OUTSIDE the anchored positions do not
+  # escalate: the config names count only at the repo
+  # root, and the tooling prefixes only at the root.
+  mkdir -p "$RA/docs" "$RA/sub" "$RA/src/tools"
+  printf '[gate]\n' > "$RA/docs/repo-kit.toml"
+  printf '# cfg\n' > "$RA/sub/osv-scanner.toml"
+  printf 'def x():\n    return 0\n' > "$RA/src/tools/util.py"
+  commit "$RA" "docs: lookalike paths"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: non-root lookalikes count zero" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc 0 "selfmod: non-root lookalikes do not escalate" $?
+  # A deleted workflow file still counts: the deletion
+  # modifies the judging surface.
+  printf 'name: temp\non: [push]\n' > "$RA/.github/workflows/temp.yml"
+  commit "$RA" "ci: add temp workflow"
+  git -C "$RA" rm -q ".github/workflows/temp.yml"
+  commit "$RA" "ci: remove temp workflow"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: a workflow deletion counts one" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a workflow deletion escalates" $?
+  expect_grep "selfmod: the deleted workflow is named" "$OUT" "self-modification: .github/workflows/temp.yml (gate workflow)"
+  # Merge ranges behave like the other tiers' ranges: a
+  # workflow change arriving through a merge commit is in
+  # the merged range's path list.
+  git -C "$RA" checkout -qb selfmod-branch
+  printf 'name: merged\non: [push]\n' > "$RA/.github/workflows/merged.yml"
+  commit "$RA" "ci: merged workflow"
+  git -C "$RA" checkout -q main
+  echo "main moves" > "$RA/merge-note.txt"
+  commit "$RA" "feat: main moves"
+  local PREMERGE; PREMERGE=$(git -C "$RA" rev-parse HEAD)
+  git -C "$RA" merge -q --no-ff selfmod-branch -m "merge selfmod-branch"
+  python3 "$ENG" --repo "$RA" --range "$PREMERGE..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: a workflow arriving via a merge escalates" $?
+  expect_grep "selfmod: the merged workflow is named" "$OUT" "self-modification: .github/workflows/merged.yml (gate workflow)"
+  # An unreadable range fails closed, distinct from both
+  # a clean range (0) and an escalation (1).
+  python3 "$ENG" --repo "$RA" --range "nope..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 2 "selfmod: an unreadable range exits 2" $?
+  expect_grep "selfmod: the unreadable range says it is failing closed" "$OUT" "failing closed"
+
+  # --- Committed range, never the working tree.
+  local RB="$WORK/r-selfmod-b"
+  git init -q -b main "$RB"; git -C "$RB" config user.email t@t; git -C "$RB" config user.name t
+  printf 'def clean(x):\n    return x\n' > "$RB/clean.py"
+  git -C "$RB" add -A; git -C "$RB" commit -qm "feat: clean fixture"
+  # Committed-clean, working-dirty: an UNCOMMITTED workflow
+  # file in the tree does not escalate.
+  mkdir -p "$RB/.github/workflows"
+  printf 'name: wip\non: [push]\n' > "$RB/.github/workflows/wip.yml"
+  python3 "$ENG" --repo "$RB" --range "HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: an uncommitted workflow file counts zero" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RB" --range "HEAD" >"$OUT" 2>&1
+  expect_rc 0 "selfmod: an uncommitted workflow edit does not escalate" $?
+  expect_no_grep "selfmod: the uncommitted workflow is never named" "$OUT" "wip.yml"
+  # Committed workflow edit, working tree reverted to the
+  # pre-edit content (uncommitted): the committed range
+  # still escalates.
+  git -C "$RB" add -A; git -C "$RB" commit -qm "ci: add wip workflow"
+  printf 'name: reverted\non: [pull_request]\n' > "$RB/.github/workflows/wip.yml"
+  git -C "$RB" add -A; git -C "$RB" commit -qm "ci: rework wip workflow"
+  printf 'name: wip\non: [push]\n' > "$RB/.github/workflows/wip.yml"
+  python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod: a committed workflow edit counts despite the reverted tree" "$OUT" "^1$"
+  python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod: the committed edit escalates with the tree reverted" $?
+  expect_grep "selfmod: the committed workflow is named" "$OUT" "self-modification: .github/workflows/wip.yml (gate workflow)"
+
+  # --- Dispatcher level, PERSONAL mode under the
+  # security profile (runs everywhere: only the patterns
+  # and gitleaks tiers run, and the escalation is a
+  # dispatcher step, not a tier, so no profile can switch
+  # it off). Raw-hook invocation, the report section's
+  # form — the sandbox git shim hides planted hooks.
+  local Z=0000000000000000000000000000000000000000
+  local RS="$WORK/r-selfmod-sec"
+  new_repo "$RS" "$T"
+  echo clean > "$RS/a.txt"; commit "$RS" "feat: base"
+  mkdir -p "$RS/.github/workflows"
+  printf 'name: gate\non: [push]\n' > "$RS/.github/workflows/gate.yml"
+  commit "$RS" "ci: gate workflow"
+  local TIPS; TIPS=$(git -C "$RS" rev-parse HEAD)
+  ( cd "$RS" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPS" "$Z" | REPOKIT_CHECK_PROFILE=security setsid sh "$T/hooks/pre-push" origin "$RS-remote.git" ) >"$OUT" 2>&1
+  expect_rc 0 "selfmod: personal mode (security profile) proceeds despite the escalation" $?
+  expect_grep "selfmod: the security-profile push prints the escalation loudly" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  expect_grep "selfmod: the security-profile push prints the human-review demand" "$OUT" "mandatory human review"
+  expect_grep "selfmod: the report's attention section carries the escalation (security profile)" "$OUT" "report:.*self-modification: .github/workflows/gate.yml"
+  stamp_facts
+  expect_grep "selfmod: the security-profile stamp records the flag" "$FACTS" "selfmod=true"
+  expect_grep "selfmod: the security-profile stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
+  expect_grep "selfmod: the security-profile stamp accounts for exactly the eleven canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+
+  # --- Dispatcher level, PERSONAL mode (security
+  # profile), a TOOLING-shaped repo: the pushed repo
+  # carries both kit markers, so a tools/ change escalates
+  # as a gate tool. The dispatcher classifies with tooling
+  # detection; the report re-derives each forwarded path's
+  # set label from the path alone, and for a tooling-prefix
+  # path the plain classification returns None — the
+  # report must fall back to the tooling-aware
+  # classification, or its attention line renders an empty
+  # set label ("tools/x.py ()") on exactly the paths ns-19
+  # exists to name (ns-47 fix-pass follow-up: the finding-2
+  # marker scoping introduced that empty label).
+  local RT="$WORK/r-selfmod-tool"
+  new_repo "$RT" "$T"
+  mkdir -p "$RT/install" "$RT/hooks" "$RT/tools"
+  printf '# installer\n' > "$RT/install/repo-kit"
+  printf '# hook\n' > "$RT/hooks/pre-push"
+  printf '# tool v1\n' > "$RT/tools/x.py"
+  echo clean > "$RT/a.txt"
+  commit "$RT" "feat: tooling-shaped base"
+  printf '# tool v2\n' > "$RT/tools/x.py"
+  commit "$RT" "feat: tool change"
+  local TIPT; TIPT=$(git -C "$RT" rev-parse HEAD)
+  ( cd "$RT" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPT" "$Z" | REPOKIT_CHECK_PROFILE=security setsid sh "$T/hooks/pre-push" origin "$RT-remote.git" ) >"$OUT" 2>&1
+  expect_rc 0 "selfmod: a tooling-repo tool change proceeds in personal mode" $?
+  expect_grep "selfmod: the tooling-repo push prints the escalation loudly" "$OUT" "self-modification: tools/x.py (gate tool)"
+  expect_grep "selfmod: the report's attention line labels the tool path as gate tool" "$OUT" "report:.*self-modification: tools/x.py (gate tool)"
+  expect_no_grep "selfmod: the report never renders an empty set label" "$OUT" "self-modification: tools/x.py ()"
+
+  # --- Dispatcher level, PERSONAL mode, full profile
+  # (probed, the report section's pattern: the live tiers
+  # must be runnable here, else the push's verdict is
+  # decided by coverage gaps, not by this check).
+  local tiers_ok=0
+  if command -v jscpd >/dev/null 2>&1 \
+     && command -v osv-scanner >/dev/null 2>&1 \
+     && lizard --version >/dev/null 2>&1; then tiers_ok=1; fi
+  if [ "$tiers_ok" -eq 1 ]; then
+    local Z=0000000000000000000000000000000000000000
+    local RP="$WORK/r-selfmod-pers"
+    new_repo "$RP" "$T"
+    echo clean > "$RP/a.txt"; commit "$RP" "feat: base"
+    mkdir -p "$RP/.github/workflows"
+    printf 'name: gate\non: [push]\n' > "$RP/.github/workflows/gate.yml"
+    commit "$RP" "ci: gate workflow"
+    local TIPP; TIPP=$(git -C "$RP" rev-parse HEAD)
+    ( cd "$RP" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPP" "$Z" | setsid sh "$T/hooks/pre-push" origin "$RP-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "selfmod: personal mode proceeds despite the escalation (the owner is the reviewer)" $?
+    expect_grep "selfmod: personal mode prints the escalation loudly" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+    expect_grep "selfmod: personal mode prints the human-review demand" "$OUT" "mandatory human review"
+    expect_grep "selfmod: the report's attention section carries the escalation" "$OUT" "report:.*self-modification: .github/workflows/gate.yml"
+    stamp_facts
+    expect_grep "selfmod: the stamp records the self-modification flag" "$FACTS" "selfmod=true"
+    expect_grep "selfmod: the stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
+    expect_grep "selfmod: the stamp still accounts for exactly the eleven canonical checks (no twelfth check)" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+    # Personal control: an ordinary push carries no
+    # escalation anywhere and the stamp flag is false.
+    local RO="$WORK/r-selfmod-ord"
+    new_repo "$RO" "$T"
+    echo clean > "$RO/a.txt"; commit "$RO" "feat: base"
+    echo more > "$RO/b.txt"; commit "$RO" "feat: ordinary"
+    local TIPO; TIPO=$(git -C "$RO" rev-parse HEAD)
+    ( cd "$RO" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPO" "$Z" | setsid sh "$T/hooks/pre-push" origin "$RO-remote.git" ) >"$OUT" 2>&1
+    expect_rc 0 "selfmod: a personal ordinary push proceeds" $?
+    expect_no_grep "selfmod: a personal ordinary push prints no escalation" "$OUT" "self-modification:"
+    stamp_facts
+    expect_grep "selfmod: the ordinary push's stamp flag is false" "$FACTS" "selfmod=false"
+  else
+    skip "selfmod: personal-mode dispatcher cases (proceeds + report attention + stamp flag / ordinary control) — jscpd, osv-scanner or lizard not runnable here"
+  fi
+
+  # --- Dispatcher level, AGENT mode (the section_agent
+  # arrangement: the pattern service runs, the tooling is
+  # enforced; the agent profile is the security profile,
+  # and the escalation is a dispatcher step, not a tier,
+  # so no profile can switch it off).
+  local TA="$WORK/t-selfmod-ag" RAG="$WORK/r-selfmod-ag" PORTA=18761
+  new_tooling "$TA"; new_repo "$RAG" "$TA"
+  echo clean > "$RAG/a.txt"; commit "$RAG" init
+  start_service "$TA" $PORTA tok123 "$WORK/allowance-selfmod.json" || { bad "selfmod: agent pattern service starts"; return; }
+  make_agent "$RAG" "$TA" $PORTA
+  echo more > "$RAG/b.txt"; commit "$RAG" "feat: ordinary agent change"
+  local TIPA; TIPA=$(git -C "$RAG" rev-parse HEAD)
+  ( cd "$RAG" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPA" "$Z" | setsid sh "$TA/hooks/pre-push" origin "$RAG-remote.git" ) >"$OUT" 2>&1
+  expect_rc 0 "selfmod: an agent ordinary push passes (control)" $?
+  expect_no_grep "selfmod: the agent ordinary push prints no escalation" "$OUT" "self-modification:"
+  mkdir -p "$RAG/.github/workflows"
+  printf 'name: gate\non: [push]\n' > "$RAG/.github/workflows/gate.yml"
+  commit "$RAG" "ci: gate workflow"
+  local TIPB; TIPB=$(git -C "$RAG" rev-parse HEAD)
+  ( cd "$RAG" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPB" "$Z" | setsid sh "$TA/hooks/pre-push" origin "$RAG-remote.git" ) >"$OUT" 2>&1
+  expect_rc 1 "selfmod: agent mode BLOCKS a self-modifying push" $?
+  expect_grep "selfmod: the agent block prints the escalation line" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  expect_grep "selfmod: the agent block demands human review" "$OUT" "mandatory human review"
+  stamp_facts
+  expect_grep "selfmod: the agent stamp says agent" "$FACTS" "mode=agent"
+  expect_grep "selfmod: the agent stamp records the flag" "$FACTS" "selfmod=true"
+  expect_grep "selfmod: the agent stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
+  expect_grep "selfmod: the agent stamp still accounts for exactly the eleven canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+  stop_service
+
+  # --- Agent mode + a one-push override allowance: the
+  # allowance is granted through the real owner flow for
+  # exactly this range's pattern match (so it is present
+  # and otherwise valid), the tooling is then enforced,
+  # and the push must STILL stop on the escalation.
+  local TO="$WORK/t-selfmod-ovr" ROV="$WORK/r-selfmod-ovr" PORTO=18762
+  new_tooling "$TO"; new_repo "$ROV" "$TO"
+  echo clean > "$ROV/a.txt"; commit "$ROV" init; push "$ROV" >/dev/null 2>&1
+  mkdir -p "$ROV/.github/workflows"
+  printf 'name: gate\non: [push]\n' > "$ROV/.github/workflows/gate.yml"
+  printf 'swordfish in a workflow-adjacent file\n' > "$ROV/fp.txt"
+  commit "$ROV" "ci: workflow plus a pattern false positive"
+  printf 'override\n' | script -qec "python3 $SRC/install/repo-kit override $ROV --tooling $TO" /dev/null >"$OUT" 2>&1
+  expect_grep "selfmod: the override grant lists the pattern it covers" "$OUT" "swordfish"
+  if [ -e "$ROV/.git/repokit-override.json" ]; then ok "selfmod: a one-push override allowance is in place for the range"; else bad "selfmod: a one-push override allowance is in place for the range"; fi
+  start_service "$TO" $PORTO tok123 "$WORK/allowance-selfmod-ovr.json" || { bad "selfmod: override-case pattern service starts"; return; }
+  make_agent "$ROV" "$TO" $PORTO
+  local TIPOV; TIPOV=$(git -C "$ROV" rev-parse HEAD)
+  ( cd "$ROV" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPOV" "$Z" | setsid sh "$TO/hooks/pre-push" origin "$ROV-remote.git" ) >"$OUT" 2>&1
+  expect_rc 1 "selfmod: agent mode blocks the self-modifying push despite the override allowance" $?
+  expect_grep "selfmod: the override-case block prints the escalation line" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  expect_grep "selfmod: the override-case block demands human review" "$OUT" "mandatory human review"
+  stamp_facts
+  expect_grep "selfmod: the override-case stamp records the flag" "$FACTS" "selfmod=true"
+  # The non-consumption claim, pinned (ns-47 fix pass,
+  # finding 4): the blocked push must leave the allowance
+  # file in place. It survives by construction — the block
+  # exists only in agent mode, and in agent mode the
+  # pattern tier never honours the allowance (the file
+  # lives in the agent-writable .git, so ci_checks ignores
+  # it there and _consume_override is reached only on the
+  # personal-mode path, where no selfmod block exists).
+  # The personal-mode consumption half of the contrast is
+  # pinned in section_override ("allowance file consumed
+  # by the push").
+  if [ -e "$ROV/.git/repokit-override.json" ]; then
+    ok "selfmod: the selfmod-blocked push did NOT consume the override allowance"
+  else
+    bad "selfmod: the selfmod-blocked push did NOT consume the override allowance"
+  fi
+  stop_service
+}
+
+section_selfmodbuilder() {
+  # Builder-added cases for ns-19 (the builder stage's own
+  # section; the test-writer's section_selfmod above is
+  # untouched). These pin the corners the writer's cases do
+  # not emit: one range matching several sets at once, the
+  # same path touched by two commits counting once, a
+  # bare-tip range (the agent-mode first-push shape), an
+  # unreadable REPO failing closed like an unreadable
+  # range, and a personal security-profile ORDINARY push
+  # carrying a false stamp with no escalation anywhere
+  # (the writer's ordinary control is full-profile gated).
+  local T="$WORK/t-selfmodb"
+  new_tooling "$T"
+  local ENG="$SRC/tools/self_modification.py"
+  local FACTS="$WORK/selfmodb-facts.txt"
+  smb_stamp_facts() {
+    python3 - "$OUT" <<'PYEOF' > "$FACTS"
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if "stamp-json: " in line:
+        doc = json.loads(line.split("stamp-json: ", 1)[1])
+        print("selfmod=" + str(doc.get("self_modification")).lower())
+        print("selfmod_paths=" + ",".join(doc.get("self_modification_paths") or []))
+        break
+PYEOF
+  }
+  local RA="$WORK/r-selfmodb-a"
+  new_repo "$RA" "$T"
+  echo clean > "$RA/a.txt"; commit "$RA" "feat: base"
+  # The kit's marker files, so the prefix sets apply to
+  # this repo (ns-47 fix pass, finding 2).
+  mkdir -p "$RA/install" "$RA/hooks"
+  echo "# installer" > "$RA/install/repo-kit"
+  echo "# hook" > "$RA/hooks/pre-push"
+  commit "$RA" "chore: tooling markers"
+  # One commit touching three different sets at once:
+  # every matched path gets its own line with its own set.
+  mkdir -p "$RA/hooks" "$RA/tools"
+  echo "# hook v2" > "$RA/hooks/pre-push"
+  echo "# tool" > "$RA/tools/x.py"
+  printf '[gate]\n' > "$RA/repo-kit.toml"
+  commit "$RA" "chore: three judging surfaces at once"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod-builder: a three-set range counts three" "$OUT" "^3$"
+  python3 "$ENG" --repo "$RA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod-builder: a three-set range escalates" $?
+  expect_grep "selfmod-builder: the hook line names the gate hook set" "$OUT" "self-modification: hooks/pre-push (gate hook)"
+  expect_grep "selfmod-builder: the tool line names the gate tool set" "$OUT" "self-modification: tools/x.py (gate tool)"
+  expect_grep "selfmod-builder: the config line names the gate configuration set" "$OUT" "self-modification: repo-kit.toml (gate configuration)"
+  # The same path touched by two commits in one range
+  # counts (and prints) once.
+  mkdir -p "$RA/.github/workflows"
+  printf 'name: a\non: [push]\n' > "$RA/.github/workflows/a.yml"
+  commit "$RA" "ci: add a workflow"
+  printf 'name: a2\non: [push]\n' > "$RA/.github/workflows/a.yml"
+  commit "$RA" "ci: rework the workflow"
+  python3 "$ENG" --repo "$RA" --range "HEAD~2..HEAD" --list >"$OUT" 2>&1
+  expect_grep "selfmod-builder: one path touched twice counts once" "$OUT" "^1$"
+  # A bare-tip range (whole history, the agent-mode
+  # first-push shape) sees the workflow in the history.
+  python3 "$ENG" --repo "$RA" --range "HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "selfmod-builder: a bare-tip range escalates on history" $?
+  expect_grep "selfmod-builder: the bare-tip range names the workflow" "$OUT" "self-modification: .github/workflows/a.yml (gate workflow)"
+  # An unreadable repo fails closed exactly like an
+  # unreadable range.
+  python3 "$ENG" --repo "$WORK/no-such-repo" --range "HEAD" >"$OUT" 2>&1
+  expect_rc_exact 2 "selfmod-builder: an unreadable repo exits 2" $?
+  expect_grep "selfmod-builder: the unreadable repo says it is failing closed" "$OUT" "failing closed"
+  # Personal mode, security profile, ordinary push: no
+  # escalation anywhere, and the stamp's flag is false
+  # with an empty path list.
+  local Z=0000000000000000000000000000000000000000
+  local RO="$WORK/r-selfmodb-ord"
+  new_repo "$RO" "$T"
+  echo clean > "$RO/a.txt"; commit "$RO" "feat: base"
+  echo more > "$RO/b.txt"; commit "$RO" "feat: ordinary"
+  local TIPO; TIPO=$(git -C "$RO" rev-parse HEAD)
+  ( cd "$RO" && printf 'refs/heads/main %s refs/heads/main %s\n' "$TIPO" "$Z" | REPOKIT_CHECK_PROFILE=security setsid sh "$T/hooks/pre-push" origin "$RO-remote.git" ) >"$OUT" 2>&1
+  expect_rc 0 "selfmod-builder: a personal security-profile ordinary push proceeds" $?
+  expect_no_grep "selfmod-builder: the ordinary push prints no escalation" "$OUT" "self-modification:"
+  smb_stamp_facts
+  expect_grep "selfmod-builder: the ordinary stamp flag is false" "$FACTS" "selfmod=false"
+  expect_grep "selfmod-builder: the ordinary stamp path list is empty" "$FACTS" "selfmod_paths=$"
+}
+
+section_sastbuilder() {
+  # Builder-added cases for ns-18 (the builder stage's own
+  # section; the test-writer's section_sast above is
+  # untouched). These pin the two contract corners the
+  # stub in section_sast does not emit: an errors[] array
+  # in otherwise-valid engine JSON (the tier failing to
+  # RUN, not a finding), and the engine's path-namespaced
+  # check_id form (a directory config makes the real
+  # engine prefix the declared rule id with the dotted
+  # config path — the report must name the rule as the
+  # kit declares it).
+  local T="$WORK/t-sastb"
+  new_tooling "$T"
+  local ENG="$SRC/tools/sast_check.py"
+  local RB="$WORK/r-sastb-bad"
+  new_repo "$RB" "$T"
+  printf 'def helper(x):\n    return x\n' > "$RB/helper.py"
+  commit "$RB" "feat: base"
+  printf 'import pickle\n\ndef run(blob):\n    return pickle.loads(blob)\n' > "$RB/app.py"
+  commit "$RB" "feat: sink"
+
+  local BSTUB="$WORK/sastb-stubbin"; mkdir -p "$BSTUB"
+  cat > "$BSTUB/opengrep" <<'PYEOF'
+#!/usr/bin/env python3
+import json, os, sys
+if os.environ.get("SASTB_STUB_MODE") == "errorjson":
+    print(json.dumps({"version": "stub", "results": [],
+                      "errors": [{"message": "builder stub rule blew up"}]}))
+    sys.exit(0)
+print(json.dumps({"version": "stub", "errors": [], "results": [{
+    "check_id": "some.path.tools.sast-rules.repokit.python-pickle-loads",
+    "path": "app.py", "start": {"line": 4, "col": 1},
+    "end": {"line": 4, "col": 2},
+    "extra": {"message": "pickle.loads sink"}}]}))
+PYEOF
+  chmod +x "$BSTUB/opengrep"
+
+  ( export PATH="$BSTUB:$PATH" SASTB_STUB_MODE=errorjson; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "sast-builder: an errors[] report fails the tier" $?
+  expect_grep "sast-builder: the errors[] failure is a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "sast-builder: the errors[] failure surfaces the engine's message" "$OUT" "builder stub rule blew up"
+  ( export PATH="$BSTUB:$PATH"; python3 "$ENG" --repo "$RB" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "sast-builder: a namespaced check_id still exits 0" $?
+  expect_grep "sast-builder: the report names the rule as declared" "$OUT" "attention: app.py:4 repokit.python-pickle-loads"
+  expect_no_grep "sast-builder: the config-path prefix is stripped" "$OUT" "sast-rules.repokit"
+  RK checks "$RB" --blocking sast >"$OUT" 2>&1
+  expect_rc_exact 2 "sast-builder: --blocking on a report-first tier refuses" $?
+  expect_grep "sast-builder: the --blocking refusal explains report-first" "$OUT" "'sast' is a report-first check"
+}
+
+section_hadolintbuilder() {
+  # Builder-added cases for ns-26 (the builder stage's own
+  # section; the test-writer's section_hadolint above is
+  # untouched). Corners pinned here: a Dockerfile in a
+  # SUBDIRECTORY renders under its repo-relative path, the
+  # .hadolint.yml spelling is honoured like .yaml in
+  # personal mode, and the CLI advisory->blocking round
+  # trip restores the tier's plain enabled listing.
+  local T="$WORK/t-hadolintb"
+  new_tooling "$T"
+  local ENG="$SRC/tools/hadolint_check.py"
+  local RB="$WORK/r-hadolintb-sub" RY="$WORK/r-hadolintb-yml"
+  git init -q -b main "$RB"; git -C "$RB" config user.email t@t; git -C "$RB" config user.name t
+  mkdir -p "$RB/docker"
+  printf 'FROM ubuntu\n' > "$RB/docker/Dockerfile.dev"
+  git -C "$RB" add -A; git -C "$RB" commit -qm "feat: subdir dockerfile"
+  git init -q -b main "$RY"; git -C "$RY" config user.email t@t; git -C "$RY" config user.name t
+  printf 'FROM ubuntu\n' > "$RY/Dockerfile"
+  printf 'ignored:\n  - DL3006\n' > "$RY/.hadolint.yml"
+  git -C "$RY" add -A; git -C "$RY" commit -qm "feat: yml config"
+  local STUB="$WORK/hadolintb-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/hadolint" <<'HADBEOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+config = None
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a in ("--format", "--failure-threshold", "--config"):
+        if a == "--config" and i + 1 < len(args):
+            config = args[i + 1]
+        i += 2
+        continue
+    if a.startswith("-"):
+        i += 1
+        continue
+    targets.append(a)
+    i += 1
+def ignored_codes(path):
+    if not path or not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return set(re.findall(r"(?:DL|SC)\d{3,4}", fh.read()))
+ignored = ignored_codes(config)
+if config is None:
+    for t in targets:
+        d = os.path.dirname(os.path.abspath(t))
+        while True:
+            for name in (".hadolint.yaml", ".hadolint.yml"):
+                ignored |= ignored_codes(os.path.join(d, name))
+            parent = os.path.dirname(d)
+            if parent == d or d == os.getcwd():
+                break
+            d = parent
+findings = []
+for path in targets:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            m = re.match(r"FROM\s+(\S+)\s*$", line.strip())
+            if m and ":" not in m.group(1) and "DL3006" not in ignored:
+                findings.append({"file": path, "line": n, "column": 1,
+                                 "code": "DL3006", "level": "warning",
+                                 "message": "Always tag the version"})
+print(json.dumps(findings))
+sys.exit(1 if findings else 0)
+HADBEOF
+  chmod +x "$STUB/hadolint"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RB" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint-builder: a subdirectory Dockerfile fails on its warning finding" $?
+  expect_grep "hadolint-builder: the finding renders the repo-relative subdirectory path" "$OUT" "docker/Dockerfile.dev:1 DL3006"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RY" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "hadolint-builder: personal mode honours the .hadolint.yml spelling" $?
+  expect_no_grep "hadolint-builder: the yml-ignored rule is not reported" "$OUT" "DL3006"
+  RK checks "$RB" --advisory hadolint >"$OUT" 2>&1
+  expect_grep "hadolint-builder: the advisory downgrade lists first" "$OUT" "hadolint: ADVISORY"
+  RK checks "$RB" --blocking hadolint >"$OUT" 2>&1
+  expect_rc 0 "hadolint-builder: --blocking exits 0" $?
+  expect_grep "hadolint-builder: the restored listing shows the tier enabled" "$OUT" "hadolint: enabled"
+  expect_no_grep "hadolint-builder: the restored listing drops the downgrade" "$OUT" "hadolint: ADVISORY"
+  # Agent mode refuses the repo's .hadolint.yml: this
+  # section's stub discovers config beside the targets
+  # like the real engine, and personal mode above honoured
+  # RY's yml — so an agent-mode pass here would be the
+  # config speaking, not the stub ignoring it. (Verified
+  # during the ns-26 typos fix: hadolint does NOT share
+  # the typos leak, because a .hadolint.* file is never a
+  # scan target and so never reaches the extraction root
+  # in agent mode; this case pins that.)
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$STUB:$PATH"; python3 "$T/tools/hadolint_check.py" --repo "$RY" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "hadolint-builder: agent mode does not honour the repo's .hadolint.yml" $?
+  expect_grep "hadolint-builder: agent mode reports the repo-suppressed finding" "$OUT" "Dockerfile:1 DL3006"
+  rm -f "$T/hooks/enforced.marker"
+}
+
+section_typosbuilder() {
+  # Builder-added cases for ns-26 (the builder stage's own
+  # section; the test-writer's section_typos above is
+  # untouched). Corners pinned here: AGENT mode refuses the
+  # repo's _typos.toml blessing (the personal/agent config
+  # split, from the engine side), an engine exit 1 is the
+  # tier FAILED TO RUN (never "typos found" — the exit-1
+  # shape lives in the coordinator's held-back set for the
+  # committed stub; this builder stub emits it directly),
+  # and a changed binary file carrying typo bytes is not
+  # counted as a text file.
+  local T="$WORK/t-typosb"
+  new_tooling "$T"
+  local ENG="$SRC/tools/typos_check.py"
+  local RA="$WORK/r-typosb-agent" RB2="$WORK/r-typosb-bin"
+  git init -q -b main "$RA"; git -C "$RA" config user.email t@t; git -C "$RA" config user.name t
+  printf 'teh blessed word\n' > "$RA/notes.txt"
+  printf '[default.extend-words]\nteh = "teh"\n' > "$RA/_typos.toml"
+  git -C "$RA" add -A; git -C "$RA" commit -qm "feat: blessed word"
+  git init -q -b main "$RB2"; git -C "$RB2" config user.email t@t; git -C "$RB2" config user.name t
+  echo "base" > "$RB2/README.md"; git -C "$RB2" add -A; git -C "$RB2" commit -qm "docs: base"
+  printf 'PK\003\004\000teh bytes\000' > "$RB2/logo.bin"
+  printf 'all clean\n' > "$RB2/notes.txt"
+  git -C "$RB2" add -A; git -C "$RB2" commit -qm "feat: binary plus clean text"
+  local STUB="$WORK/typosb-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/typos" <<'TYPBEOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+if os.environ.get("TYPOS_STUB_MODE") == "exit1":
+    sys.stderr.write("builder stub typos internal error\n")
+    sys.exit(1)
+targets = []
+args = sys.argv[1:]
+if "--" in args:
+    targets = args[args.index("--") + 1:]
+findings = []
+for path in targets:
+    base = os.path.basename(path)
+    for tok in re.split(r"[^A-Za-z]+", base):
+        if tok.lower() == "teh":
+            findings.append({"type": "typo", "path": path,
+                             "byte_offset": 0, "typo": "teh",
+                             "corrections": ["the"],
+                             "filename": True})
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            for tok in re.findall(r"[A-Za-z]+", line):
+                if tok.lower() == "teh":
+                    findings.append({"type": "typo", "path": path,
+                                     "line_num": n, "byte_offset": 0,
+                                     "typo": "teh",
+                                     "corrections": ["the"]})
+for f in findings:
+    print(json.dumps(f))
+sys.exit(2 if findings else 0)
+TYPBEOF
+  chmod +x "$STUB/typos"
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$STUB:$PATH"; python3 "$T/tools/typos_check.py" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos-builder: agent mode does not honour the repo's _typos.toml" $?
+  expect_grep "typos-builder: agent mode reports the repo-blessed typo" "$OUT" "notes.txt:1"
+  rm -f "$T/hooks/enforced.marker"
+  ( export PATH="$STUB:$PATH" TYPOS_STUB_MODE=exit1; python3 "$ENG" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos-builder: an engine exit 1 fails the tier" $?
+  expect_grep "typos-builder: the exit 1 is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  expect_grep "typos-builder: the exit 1 surfaces the engine's message" "$OUT" "builder stub typos internal error"
+  expect_no_grep "typos-builder: the exit 1 is never reported as a typo finding" "$OUT" "notes.txt:1"
+  python3 "$ENG" --repo "$RB2" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "typos-builder: a binary file with typo bytes is not counted (one text file)" "$OUT" "^1$"
+  # Agent-mode config refusal, with a config-DISCOVERING
+  # stub (the stub above scans blindly, so its agent case
+  # cannot catch a config leak). This stub mirrors the
+  # real engine: an explicit --config speaks, otherwise it
+  # walks up from each target to the working directory
+  # looking for a config-named file and honours its
+  # extend-words. Regression for the ns-26 held-back
+  # catch: a changed _typos.toml is itself a changed text
+  # file, so it was extracted as a scan target and the
+  # engine discovered it in the extraction root even in
+  # agent mode — the repo blessed its own typo. Personal
+  # mode with this stub honours RA's blessing (proving
+  # the stub does implement it); agent mode must not.
+  local RSD="$WORK/r-typosb-subcfg"
+  git init -q -b main "$RSD"; git -C "$RSD" config user.email t@t; git -C "$RSD" config user.name t
+  mkdir -p "$RSD/docs"
+  printf 'teh subdir note\n' > "$RSD/docs/notes.txt"
+  printf '[default.extend-words]\nteh = "teh"\n' > "$RSD/docs/typos.toml"
+  git -C "$RSD" add -A; git -C "$RSD" commit -qm "feat: subdir blessed word"
+  local CFGSTUB="$WORK/typosb-cfgstubbin"; mkdir -p "$CFGSTUB"
+  cat > "$CFGSTUB/typos" <<'TYPCFGEOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+config = None
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        targets.extend(args[i + 1:])
+        break
+    if a in ("--format", "--config"):
+        if a == "--config" and i + 1 < len(args):
+            config = args[i + 1]
+        i += 2
+        continue
+    i += 1
+cfg_text = ""
+if config and os.path.exists(config):
+    with open(config, encoding="utf-8", errors="replace") as fh:
+        cfg_text = fh.read()
+if not cfg_text:
+    for t in targets:
+        d = os.path.dirname(os.path.abspath(t))
+        while True:
+            for name in ("_typos.toml", "typos.toml", ".typos.toml"):
+                cand = os.path.join(d, name)
+                if os.path.exists(cand):
+                    with open(cand, encoding="utf-8",
+                              errors="replace") as fh:
+                        cfg_text = fh.read()
+                    break
+            if cfg_text or d == os.getcwd() \
+                    or os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        if cfg_text:
+            break
+blessed = set()
+m = re.search(r"extend-words\](.*?)(?:\n\[|\Z)", cfg_text, re.S)
+if m:
+    for word, corr in re.findall(r'(\w+)\s*=\s*"([^"]*)"', m.group(1)):
+        if word == corr:
+            blessed.add(word)
+findings = []
+for path in targets:
+    if not os.path.exists(path):
+        continue
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            for tok in re.findall(r"[A-Za-z]+", line):
+                w = tok.lower()
+                if w == "teh" and w not in blessed:
+                    findings.append({"type": "typo", "path": path,
+                                     "line_num": n, "byte_offset": 0,
+                                     "typo": w,
+                                     "corrections": ["the"]})
+for f in findings:
+    print(json.dumps(f))
+sys.exit(2 if findings else 0)
+TYPCFGEOF
+  chmod +x "$CFGSTUB/typos"
+  ( export PATH="$CFGSTUB:$PATH"; python3 "$ENG" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "typos-builder: personal mode honours the repo's _typos.toml (discovering stub)" $?
+  expect_grep "typos-builder: the discovering stub reports no typos in personal mode" "$OUT" "no typos"
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$CFGSTUB:$PATH"; python3 "$T/tools/typos_check.py" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos-builder: agent mode does not honour a changed _typos.toml (discovering stub)" $?
+  expect_grep "typos-builder: agent mode reports the typo the changed config blessed" "$OUT" "notes.txt:1"
+  expect_grep "typos-builder: agent mode names the blessed typo (discovering stub)" "$OUT" "teh"
+  ( export PATH="$CFGSTUB:$PATH"; python3 "$T/tools/typos_check.py" --repo "$RSD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "typos-builder: agent mode does not honour a subdir typos.toml variant" $?
+  expect_grep "typos-builder: agent mode reports the subdir typo the variant blessed" "$OUT" "docs/notes.txt:1"
+  rm -f "$T/hooks/enforced.marker"
+}
+
+
+# ns47fix — test-writer cases for the ns-47 review fix pass.
+# Written FROM THE FINDING TEXTS ONLY, before any fix exists;
+# the coordinator integrates section_ns47fix verbatim into
+# tests/run_tests.sh. Cases that pin NEW behaviour FAIL
+# against the pre-fix code; cases that pin behaviour that
+# must not change pass both before and after the fix.
+#
+# Source findings, per case group:
+#   Finding 1 (major) — agent-mode typos still has a
+#     repo-config channel: pyproject.toml. The real typos
+#     engine discovers [tool.typos.default.extend-words] in
+#     a pyproject.toml beside/above a target; a changed
+#     pyproject.toml is extracted as an ordinary scan target
+#     into the extraction root, so in agent mode the repo
+#     can bless its own typos — the bug class already fixed
+#     for _typos.toml. Required: in AGENT mode a repo
+#     pyproject.toml must not speak (skip-as-target);
+#     PERSONAL mode keeps honouring it.
+#     Cases: (a) personal root blessing honoured by a
+#     pyproject-discovering stub, (b) agent root blessing
+#     refused, (c) agent subdirectory blessing refused,
+#     (d) the same root fixture against the real typos
+#     binary, guarded by `command -v typos`.
+#   Finding 2 (major) — ns-19's tooling prefixes (hooks/**,
+#     tools/**, install/**, tests/**) classify ANY pushed
+#     repo's ordinary tools/ and tests/ directories as the
+#     gate's judging surface. Required: the four prefixes
+#     apply ONLY when the pushed repo is recognisably the
+#     tooling repo — its tree carries BOTH marker files
+#     install/repo-kit AND hooks/pre-push, checked at the
+#     range's tip tree AND at the range-base tree. The
+#     universal sets (.github/workflows/**, root
+#     repo-kit.toml, the root check-config names) are
+#     unchanged in every repo; root pyproject.toml joins
+#     the check-configuration set in ANY repo (finding 1's
+#     second half).
+#     Cases: (a) ordinary repo tools//tests//hooks//
+#     install/ changes do not escalate, (b) ordinary repo
+#     universal sets still escalate, (c) tooling-shaped
+#     repo (both markers) tooling prefixes still escalate
+#     with their set names, (d) a range that deletes a
+#     marker still escalates on its tools/ change (the
+#     base tree carried the markers), (e) a root
+#     pyproject.toml change escalates as check
+#     configuration in an ordinary repo.
+#   Finding 5 (major) — install/repo-kit's ENV_TOOLS gained
+#     an opengrep entry but NOT hadolint or typos entries,
+#     so `repo-kit env` cannot provision two of the three
+#     new engines. Required: env's tool list covers every
+#     binary a canonical check needs.
+#     Case: (a) `repo-kit env` output names each of
+#     gitleaks, shellcheck, osv-scanner, jscpd, lizard,
+#     opengrep, hadolint, typos, check-merge-conflict,
+#     python3.
+
+section_ns47fix() {
+  local T="$WORK/t-ns47fix"
+  new_tooling "$T"
+  local ENG="$SRC/tools/typos_check.py"
+  local SM="$SRC/tools/self_modification.py"
+
+  # ======================================================
+  # Finding 1 — agent-mode typos: the pyproject.toml
+  # channel. Fixtures: a root commit adding notes.txt with
+  # the typo "teh" AND a pyproject.toml blessing teh, and
+  # the subdirectory form under docs/. The stub below is
+  # config-DISCOVERING like the real engine — and, unlike
+  # the section_typosbuilder discovering stub (which only
+  # knows the three .toml names), it ALSO discovers
+  # pyproject.toml beside/above a target and parses its
+  # [tool.typos.default.extend-words] table, because the
+  # real engine does. Case (a) proves the stub implements
+  # pyproject discovery; cases (b)/(c) then pin that agent
+  # mode must not let the discovered file speak.
+  # ======================================================
+  local RA="$WORK/r-ns47fix-typos-root"
+  git init -q -b main "$RA"; git -C "$RA" config user.email t@t; git -C "$RA" config user.name t
+  printf 'teh root note\n' > "$RA/notes.txt"
+  printf '[tool.typos.default.extend-words]\nteh = "teh"\n' > "$RA/pyproject.toml"
+  git -C "$RA" add -A; git -C "$RA" commit -qm "feat: root blessed word"
+  local RSD="$WORK/r-ns47fix-typos-sub"
+  git init -q -b main "$RSD"; git -C "$RSD" config user.email t@t; git -C "$RSD" config user.name t
+  mkdir -p "$RSD/docs"
+  printf 'teh subdir note\n' > "$RSD/docs/notes.txt"
+  printf '[tool.typos.default.extend-words]\nteh = "teh"\n' > "$RSD/docs/pyproject.toml"
+  git -C "$RSD" add -A; git -C "$RSD" commit -qm "feat: subdir blessed word"
+  local PSTUB="$WORK/ns47fix-pyproject-stubbin"; mkdir -p "$PSTUB"
+  cat > "$PSTUB/typos" <<'TYP47EOF'
+#!/usr/bin/env python3
+import json, os, re, sys
+config = None
+targets = []
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--":
+        targets.extend(args[i + 1:])
+        break
+    if a in ("--format", "--config"):
+        if a == "--config" and i + 1 < len(args):
+            config = args[i + 1]
+        i += 2
+        continue
+    i += 1
+cfg_text = ""
+if config and os.path.exists(config):
+    with open(config, encoding="utf-8", errors="replace") as fh:
+        cfg_text = fh.read()
+if not cfg_text:
+    for t in targets:
+        d = os.path.dirname(os.path.abspath(t))
+        while True:
+            for name in ("_typos.toml", "typos.toml", ".typos.toml",
+                         "pyproject.toml"):
+                cand = os.path.join(d, name)
+                if os.path.exists(cand):
+                    with open(cand, encoding="utf-8",
+                              errors="replace") as fh:
+                        cfg_text = fh.read()
+                    break
+            if cfg_text or d == os.getcwd() \
+                    or os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        if cfg_text:
+            break
+blessed = set()
+m = re.search(r"extend-words\](.*?)(?:\n\[|\Z)", cfg_text, re.S)
+if m:
+    for word, corr in re.findall(r'(\w+)\s*=\s*"([^"]*)"', m.group(1)):
+        if word == corr:
+            blessed.add(word)
+findings = []
+for path in targets:
+    if not os.path.exists(path):
+        continue
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            for tok in re.findall(r"[A-Za-z]+", line):
+                w = tok.lower()
+                if w == "teh" and w not in blessed:
+                    findings.append({"type": "typo", "path": path,
+                                     "line_num": n, "byte_offset": 0,
+                                     "typo": w,
+                                     "corrections": ["the"]})
+for f in findings:
+    print(json.dumps(f))
+sys.exit(2 if findings else 0)
+TYP47EOF
+  chmod +x "$PSTUB/typos"
+  # (a) Personal mode honours the root pyproject.toml —
+  # proving the stub implements pyproject discovery.
+  ( export PATH="$PSTUB:$PATH"; python3 "$ENG" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "ns47fix: personal mode honours a root pyproject.toml blessing (pyproject-discovering stub)" $?
+  expect_grep "ns47fix: personal mode with a blessed pyproject.toml reports no typos" "$OUT" "no typos"
+  # (b) Agent mode: the same repo's pyproject.toml must
+  # not speak — the typo it blessed is reported.
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$PSTUB:$PATH"; python3 "$T/tools/typos_check.py" --repo "$RA" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: agent mode does not honour a root pyproject.toml blessing (pyproject-discovering stub)" $?
+  expect_grep "ns47fix: agent mode reports the typo the root pyproject.toml blessed" "$OUT" "notes.txt:1"
+  expect_grep "ns47fix: agent mode names the typo the root pyproject.toml blessed" "$OUT" "teh"
+  # (c) Agent mode, subdirectory form: docs/pyproject.toml
+  # blessing docs/notes.txt must not speak either.
+  ( export PATH="$PSTUB:$PATH"; python3 "$T/tools/typos_check.py" --repo "$RSD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: agent mode does not honour a subdirectory pyproject.toml blessing" $?
+  expect_grep "ns47fix: agent mode reports the subdirectory typo the pyproject.toml blessed" "$OUT" "docs/notes.txt:1"
+  rm -f "$T/hooks/enforced.marker"
+  # (d) The real engine, where installed: the same root
+  # fixture — personal honours the blessing, agent refuses
+  # it. Guarded only on this pair; the stub cases above
+  # run regardless.
+  if command -v typos >/dev/null 2>&1; then
+    python3 "$ENG" --repo "$RA" --range "HEAD" >"$OUT" 2>&1
+    expect_rc 0 "ns47fix: real typos honours a root pyproject.toml in personal mode" $?
+    expect_grep "ns47fix: real typos personal run reports no typos with the blessing" "$OUT" "no typos"
+    touch "$T/hooks/enforced.marker"
+    python3 "$T/tools/typos_check.py" --repo "$RA" --range "HEAD" >"$OUT" 2>&1
+    expect_rc_exact 1 "ns47fix: real typos in agent mode does not honour a root pyproject.toml" $?
+    expect_grep "ns47fix: real typos agent run reports the blessed typo" "$OUT" "notes.txt:1"
+    rm -f "$T/hooks/enforced.marker"
+  else
+    skip "ns47fix: real-engine pyproject cases (personal honours / agent refuses) — typos absent from PATH"
+  fi
+
+  # ======================================================
+  # Finding 2 — the tooling prefixes apply only in a
+  # recognisably-tooling repo (BOTH markers:
+  # install/repo-kit AND hooks/pre-push, at the range's
+  # tip tree or its base tree). Engine-level, the
+  # section_selfmod shape: --list counts, exit 0/1, and
+  # the escalation line naming path and set.
+  # ======================================================
+  # (a) An ordinary repo — base carries README + src/app.py
+  # and NO markers: its own tools/, tests/, hooks/ and
+  # install/ directories are ordinary project files.
+  local SRA="$WORK/r-ns47fix-sm-ordinary"
+  new_repo "$SRA" "$T"
+  mkdir -p "$SRA/src"
+  printf 'def app():\n    return 1\n' > "$SRA/src/app.py"
+  echo "# readme" > "$SRA/README.md"
+  commit "$SRA" "feat: base"
+  local p
+  for p in tools/util.py tests/test_app.py hooks/local-hook.sh install/setup.sh; do
+    mkdir -p "$SRA/$(dirname "$p")"
+    echo "# ordinary project file" > "$SRA/$p"
+    commit "$SRA" "feat: add $p"
+    python3 "$SM" --repo "$SRA" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+    expect_grep "ns47fix: an ordinary repo's $p change counts zero" "$OUT" "^0$"
+    python3 "$SM" --repo "$SRA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+    expect_rc 0 "ns47fix: an ordinary repo's $p change does not escalate" $?
+    expect_no_grep "ns47fix: an ordinary repo's $p change prints no escalation line" "$OUT" "mandatory human review"
+  done
+  # (b) The universal sets did not shrink: in the SAME
+  # ordinary repo a root check-config name and a workflow
+  # change still escalate.
+  printf '# check config\n' > "$SRA/_typos.toml"
+  commit "$SRA" "chore: add _typos.toml"
+  python3 "$SM" --repo "$SRA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: an ordinary repo's root _typos.toml still escalates" $?
+  expect_grep "ns47fix: an ordinary repo's _typos.toml is named as check configuration" "$OUT" "self-modification: _typos.toml (check configuration)"
+  mkdir -p "$SRA/.github/workflows"
+  printf 'name: gate\non: [push]\n' > "$SRA/.github/workflows/gate.yml"
+  commit "$SRA" "ci: add gate workflow"
+  python3 "$SM" --repo "$SRA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: an ordinary repo's workflow change still escalates" $?
+  expect_grep "ns47fix: an ordinary repo's workflow is named as gate workflow" "$OUT" "self-modification: .github/workflows/gate.yml (gate workflow)"
+  # (e) Finding 1's second half, in the same ordinary
+  # repo: a root pyproject.toml is check configuration in
+  # ANY repo (it can carry [tool.typos] config).
+  printf '[tool.typos.default.extend-words]\n' > "$SRA/pyproject.toml"
+  commit "$SRA" "chore: add pyproject.toml"
+  python3 "$SM" --repo "$SRA" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a root pyproject.toml change escalates in an ordinary repo" $?
+  expect_grep "ns47fix: pyproject.toml is named as check configuration" "$OUT" "self-modification: pyproject.toml (check configuration)"
+  # (c) A tooling-shaped repo — the base commit carries
+  # BOTH marker files: the four prefixes still escalate,
+  # each with its own set name.
+  local SRB="$WORK/r-ns47fix-sm-tooling"
+  new_repo "$SRB" "$T"
+  mkdir -p "$SRB/install" "$SRB/hooks"
+  echo "# installer" > "$SRB/install/repo-kit"
+  echo "# hook" > "$SRB/hooks/pre-push"
+  echo "# readme" > "$SRB/README.md"
+  commit "$SRB" "feat: tooling-shaped base"
+  mkdir -p "$SRB/tools"
+  echo "# tool" > "$SRB/tools/x.py"
+  commit "$SRB" "chore: tool change"
+  python3 "$SM" --repo "$SRB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a tooling repo's tools/ change escalates" $?
+  expect_grep "ns47fix: the tooling repo's tool path is named as gate tool" "$OUT" "self-modification: tools/x.py (gate tool)"
+  mkdir -p "$SRB/tests"
+  echo "# tests" > "$SRB/tests/run_tests.sh"
+  commit "$SRB" "chore: test change"
+  python3 "$SM" --repo "$SRB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a tooling repo's tests/ change escalates" $?
+  expect_grep "ns47fix: the tooling repo's test path is named as gate tests" "$OUT" "self-modification: tests/run_tests.sh (gate tests)"
+  echo "# installer v2" > "$SRB/install/repo-kit"
+  commit "$SRB" "chore: installer change"
+  python3 "$SM" --repo "$SRB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a tooling repo's install/ change escalates" $?
+  expect_grep "ns47fix: the tooling repo's installer path is named as gate installer" "$OUT" "self-modification: install/repo-kit (gate installer)"
+  echo "# hook v2" > "$SRB/hooks/pre-push"
+  commit "$SRB" "chore: hook change"
+  python3 "$SM" --repo "$SRB" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a tooling repo's hooks/ change escalates" $?
+  expect_grep "ns47fix: the tooling repo's hook path is named as gate hook" "$OUT" "self-modification: hooks/pre-push (gate hook)"
+  # (d) Marker deletion: a range whose commit changes
+  # tools/x.py AND deletes install/repo-kit still counts
+  # as a tooling repo — the range-BASE tree carried both
+  # markers, so the tools/ change still escalates.
+  local SRD="$WORK/r-ns47fix-sm-delmarker"
+  new_repo "$SRD" "$T"
+  mkdir -p "$SRD/install" "$SRD/hooks" "$SRD/tools"
+  echo "# installer" > "$SRD/install/repo-kit"
+  echo "# hook" > "$SRD/hooks/pre-push"
+  echo "# tool v1" > "$SRD/tools/x.py"
+  commit "$SRD" "feat: tooling-shaped base"
+  echo "# tool v2" > "$SRD/tools/x.py"
+  git -C "$SRD" rm -q "install/repo-kit"
+  commit "$SRD" "chore: tool change plus marker deletion"
+  python3 "$SM" --repo "$SRD" --range "HEAD~1..HEAD" >"$OUT" 2>&1
+  expect_rc_exact 1 "ns47fix: a tools/ change still escalates in a range that deletes a marker" $?
+  expect_grep "ns47fix: the marker-deleting range names the tool path as gate tool" "$OUT" "self-modification: tools/x.py (gate tool)"
+
+  # ======================================================
+  # Finding 5 — `repo-kit env` must be able to provision
+  # every binary a canonical check needs: its report names
+  # each tool as an "ok" or "MISSING" line.
+  # ======================================================
+  python3 "$T/install/repo-kit" env --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "ns47fix: repo-kit env exits 0 against a fixture tooling copy" $?
+  local tool
+  for tool in gitleaks shellcheck osv-scanner jscpd lizard opengrep hadolint typos check-merge-conflict python3; do
+    expect_grep "ns47fix: env output names $tool" "$OUT" "$tool"
+  done
+}
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"
