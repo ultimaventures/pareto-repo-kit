@@ -40,7 +40,7 @@ inside the one slot with &&, by ordinary shell semantics.
 It is explicitly NOT a plugin or hook system: one extra
 key in this existing tier, no new mechanism and no new
 canonical check — the verification stamp still accounts
-exactly eight checks, and custom lives inside this tier's
+exactly eleven checks, and custom lives inside this tier's
 repo-checks record like the other slots. The values are commonly POINTERS
 into the ecosystem's own declarations (test = "npm test"):
 repo-kit setup reads package.json scripts and Makefile

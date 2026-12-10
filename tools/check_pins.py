@@ -195,7 +195,17 @@ def main():
                 ("cargo-llvm-cov",
                  r"cargo-llvm-cov/releases/download/v([\d.]+)/",
                  r'echo "([0-9a-f]{64})  '
-                 r'/tmp/cargo-llvm-cov\.tar\.gz"')):
+                 r'/tmp/cargo-llvm-cov\.tar\.gz"'),
+                ("opengrep",
+                 r"opengrep/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  /tmp/opengrep"'),
+                ("hadolint",
+                 r"hadolint/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  /tmp/hadolint"'),
+                ("typos",
+                 r"typos/releases/download/v([\d.]+)/",
+                 r'echo "([0-9a-f]{64})  '
+                 r'/tmp/typos\.tar\.gz"')):
             if name not in man:
                 check(f"{name} manifest row", "<missing>", "<present>")
                 continue
