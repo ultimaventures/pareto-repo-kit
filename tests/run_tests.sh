@@ -11,7 +11,7 @@
 #           fixpass orchestration defaults osv duplication
 #           complexity report map coderabbit frontdoor advisory
 #           selfmod selfmodbuilder sast hadolint typos
-#           hadolintbuilder typosbuilder ns47fix
+#           hadolintbuilder typosbuilder ns47fix v061 release061
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -813,7 +813,7 @@ _help = _rk.curated_help()
 missing = [n for n in names if n not in _help]
 check("fixpass: registry documents every subcommand (Q2, "
       "ns-42 form; registered: %s)" % ",".join(sorted(names)),
-      not missing and len(names) == 13
+      not missing and len(names) == 14
       and all(e["state"] for e in _rk.REGISTRY))
 sys.exit(1 if fails else 0)
 PYEOF
@@ -5004,7 +5004,7 @@ loader = importlib.machinery.SourceFileLoader("rk_fd", t + "/install/repo-kit")
 spec = importlib.util.spec_from_loader("rk_fd", loader)
 rk = importlib.util.module_from_spec(spec); loader.exec_module(rk)
 names = [e["name"] for e in rk.REGISTRY]
-assert len(names) == 13 and len(set(names)) == 13, names
+assert len(names) == 14 and len(set(names)) == 14, names
 help_out = subprocess.run([sys.executable, t + "/install/repo-kit", "--help"],
                           capture_output=True, text=True)
 assert help_out.returncode == 0, help_out.stderr
@@ -6434,9 +6434,633 @@ TYP47EOF
   done
 }
 
+# ============================================================
+# v061 — test-writer acceptance cases for the v0.6.1 round
+# (ns-59 decline-aborts, the unified gap-answer read, the
+# install-tools provisioner, dashboard surfacing in setup's
+# hosted phase). Written BEFORE the behaviour exists: cases
+# pinning new behaviour FAIL against the pre-round code for
+# behavioural reasons; cases pinning behaviour that must not
+# change pass both before and after.
+#
+# Harness notes: this sandbox's git shim renames .git/hooks,
+# so a real `git push` never executes the dispatcher here.
+# The dispatcher cases therefore invoke a BAKED COPY of
+# hooks/pre-push directly (sed-baked like install_hook, but
+# to a standalone file), cwd = the fixture repo, the ref line
+# piped on its stdin, prompt answers fed on its /dev/tty via
+# `script` with ALL input pre-fed. Engines are made "missing"
+# by running the hook on a minimal PATH (/usr/bin:/bin: git,
+# python3 and coreutils live there; no gate engine does, and
+# neither the suite's fakebin nor ~/.local/bin leaks in).
+# Extra answers are fed past the ones a case is about so the
+# PRE-fix code (which keeps asking) also completes quickly
+# and fails on assertions, never on a 60s prompt timeout.
+#
+# make_minpath DIR — hermetic minimal PATH for "engine
+# missing" cases: symlinks to every /usr/bin and /bin entry
+# EXCEPT the nine gate tools. Plain /usr/bin:/bin is not
+# hermetic: CI runner images preinstall shellcheck in
+# /usr/bin, which silently turned three v061 cases into
+# different scenarios on the v0.6.1 PR (second gap never
+# gapped; setup saw a partial install and only noted).
+make_minpath() {
+  mkdir -p "$1"
+  local f b
+  for f in /usr/bin/* /bin/*; do
+    b=${f##*/}
+    case "$b" in
+      gitleaks|shellcheck|osv-scanner|jscpd|lizard|opengrep|hadolint|typos|check-merge-conflict)
+        continue ;;
+    esac
+    [ -e "$1/$b" ] || ln -s "$f" "$1/$b" 2>/dev/null || true
+  done
+}
+section_release061() {
+  # v0.6.1 builder-written cases: item 5 (finish-release
+  # reads the version AFTER checkout+pull) and item 7 (the
+  # stamp's canonical check names + the baked-hook drift
+  # warning).
+  local MINPATH="$WORK/minpath-release061"
+  make_minpath "$MINPATH"
+
+  # ---- ITEM 5: finish-release reads the post-pull VERSION.
+  # Bare remote + a seed repo that advances main (VERSION
+  # 9.9.8 -> 9.9.9, tag v9.9.9 on the new head) AFTER the
+  # working clone was made, so the clone's local main is
+  # stale. The old order read v9.9.8 (no such tag -> refuse);
+  # the new order pulls first and finishes v9.9.9.
+  local FR="$WORK/fr-seed" FRC="$WORK/fr-clone" FRR="$WORK/fr-remote.git"
+  git init -q --bare "$FRR"
+  git init -q -b main "$FR"; git -C "$FR" config user.email t@t; git -C "$FR" config user.name t
+  git -C "$FR" remote add origin "$FRR"
+  echo "9.9.8" > "$FR/VERSION"; echo x > "$FR/a.txt"; commit "$FR" seed
+  git -C "$FR" push -q origin main
+  git clone -q "$FRR" "$FRC"; git -C "$FRC" config user.email t@t; git -C "$FRC" config user.name t
+  echo "9.9.9" > "$FR/VERSION"; commit "$FR" bump
+  git -C "$FR" tag v9.9.9; git -C "$FR" push -q origin main v9.9.9
+  ( cd "$FRC" && sh "$SRC/scripts/finish-release.sh" ) >"$OUT" 2>&1
+  expect_rc 0 "release061: finish-release reads the post-pull version (stale local main)" $?
+  expect_grep "release061: finish-release finishes the pulled version v9.9.9" "$OUT" "finish-release: v9.9.9 now points at"
+
+  # ---- ITEM 7: canonical stamp names + drift warning.
+  local T="$WORK/t-r061"
+  new_tooling "$T"
+  local R="$WORK/r-r061"
+  git init -q -b main "$R"; git init -q --bare "$R-remote.git"
+  git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  git -C "$R" remote add origin "$R-remote.git"
+  echo clean > "$R/a.txt"; commit "$R" init
+  printf '#!/bin/sh\necho hello\n' > "$R/run.sh"; commit "$R" tip
+  # Bake the dispatcher to a standalone file (the v061
+  # pattern: the sandbox shim renames .git/hooks away).
+  local HOOKF="$WORK/r061-pre-push.baked"
+  sed "s|__TOOLING_HOME__|$T|g" "$T/hooks/pre-push" > "$HOOKF"
+  chmod +x "$HOOKF"
+  local tip base refl
+  tip=$(git -C "$R" rev-parse HEAD); base=$(git -C "$R" rev-parse HEAD~1)
+  refl="refs/heads/main $tip refs/heads/main $base"
+  r061_run() {
+    ( cd "$R" && printf 'y\ny\ny\ny\ny\ny\ny\ny\ny\ny\n\n\n' \
+      | env -u GITHUB_ACTIONS PATH="$MINPATH" REFL="$refl" \
+          HOOKF="$HOOKF" \
+          script -qec \
+          'sh -c "printf \"%s\\n\" \"\$REFL\" | \"\$HOOKF\" origin local"' \
+          /dev/null ) >"$OUT" 2>&1
+    return $?
+  }
+  r061_run
+  expect_rc 0 "release061: a fresh bake pushes clean with all gaps accepted" $?
+  expect_grep "release061: the stamp names the sast tier canonically" "$OUT" "sast: skipped"
+  expect_grep "release061: the stamp names the hadolint tier canonically" "$OUT" "hadolint:"
+  expect_grep "release061: the stamp names the typos tier canonically" "$OUT" "typos: skipped"
+  expect_no_grep "release061: the stamp never names a tier by script basename" "$OUT" "90-sast.sh:"
+  expect_no_grep "release061: the stamp never names hadolint by script basename" "$OUT" "91-hadolint.sh:"
+  expect_no_grep "release061: the stamp never names typos by script basename" "$OUT" "92-typos.sh:"
+  expect_no_grep "release061: a fresh bake prints no drift warning" "$OUT" "STALE"
+  # Append a comment line to the tooling checkout's
+  # dispatcher: the previously baked copy is now stale and
+  # must warn (naming the remedy) while continuing.
+  printf '# drift probe (release061)\n' >> "$T/hooks/pre-push"
+  r061_run
+  expect_rc 0 "release061: a stale baked hook still completes the push (drift never blocks)" $?
+  expect_grep "release061: a stale baked hook prints the drift warning" "$OUT" "STALE"
+  expect_grep "release061: the drift warning names the remedy" "$OUT" "repo-kit hooks"
+}
+
+section_v061() {
+  local T="$WORK/t-v061"
+  new_tooling "$T"
+  local MINPATH="$WORK/minpath-v061"
+  make_minpath "$MINPATH"
+
+  # v061_bake_hook TOOLING OUTFILE — bake the dispatcher to a
+  # standalone file (install_hook bakes into .git/hooks, which
+  # the sandbox shim renames away).
+  v061_bake_hook() {
+    sed "s|__TOOLING_HOME__|$1|g" "$1/hooks/pre-push" > "$2"
+    chmod +x "$2"
+  }
+  # v061_count PATTERN FILE — number of (possibly same-line)
+  # occurrences of PATTERN in FILE, whitespace-trimmed.
+  v061_count() {
+    grep -o -- "$1" "$2" 2>/dev/null | wc -l | tr -d ' '
+  }
+  # v061_mk_repo DIR [finding] — base commit (clean a.txt),
+  # tip commit adding a clean shell file run.sh (so the gap
+  # at the shellcheck tier is live) and, with "finding", a
+  # patterns hit (swordfish) in notes.txt.
+  v061_mk_repo() {
+    git init -q -b main "$1"; git init -q --bare "$1-remote.git"
+    git -C "$1" config user.email t@t; git -C "$1" config user.name t
+    git -C "$1" remote add origin "$1-remote.git"
+    echo clean > "$1/a.txt"; commit "$1" init
+    printf '#!/bin/sh\necho hello\n' > "$1/run.sh"
+    if [ "${2:-}" = "finding" ]; then
+      echo "the word is swordfish" > "$1/notes.txt"
+    fi
+    commit "$1" tip
+  }
+  # v061_run_hook REPO HOOKFILE ANSWERS [ENVPAIR ...] — run
+  # the baked dispatcher in REPO under a pty: the ref line(s)
+  # on its stdin (one base..tip line, or $V061_REFLINES when
+  # set), ANSWERS pre-fed on the pty for /dev/tty prompts.
+  # Output in $OUT; the dispatcher's rc is returned.
+  v061_run_hook() {
+    local repo=$1 hook=$2 answers=$3; shift 3
+    local tip base refl="${V061_REFLINES:-}"
+    tip=$(git -C "$repo" rev-parse HEAD)
+    base=$(git -C "$repo" rev-parse HEAD~1)
+    if [ -z "$refl" ]; then
+      refl="refs/heads/main $tip refs/heads/main $base"
+    fi
+    ( cd "$repo" && printf '%s' "$answers" \
+      | env -u GITHUB_ACTIONS PATH="$MINPATH" REFL="$refl" \
+          HOOKF="$hook" "$@" script -qec \
+          'sh -c "printf \"%s\\n\" \"\$REFL\" | \"\$HOOKF\" origin local"' \
+          /dev/null ) >"$OUT" 2>&1
+    return $?
+  }
+  # v061_gap_unit INPUT — drive tools/coverage_gap.py alone
+  # under a pty (it opens /dev/tty itself; its exit code is
+  # the verdict: 0 proceed, 1 stop). Output in $OUT.
+  v061_gap_unit() {
+    printf '%s' "$1" | env -u GITHUB_ACTIONS script -qec \
+      "python3 $T/tools/coverage_gap.py 'v061 gap summary' 'v061 remedy' 'gitleaks'" \
+      /dev/null >"$OUT" 2>&1
+    return $?
+  }
+
+  local HOOK="$WORK/v061-pre-push.baked"
+  v061_bake_hook "$T" "$HOOK"
+  local n
+
+  # ======================================================
+  # ITEM 1 — ns-59: a coverage-gap DECLINE aborts the gate
+  # immediately. Fixture gaps, in check order: gitleaks (20),
+  # the shellcheck tier (40, live via run.sh), jscpd (70),
+  # lizard (80), opengrep (90), typos (92) — all missing on
+  # $MINPATH.
+  # ======================================================
+  local RA="$WORK/r-v061-1a"; v061_mk_repo "$RA"
+  # (a) "n" at the FIRST gap prompt: the gate stops there.
+  v061_run_hook "$RA" "$HOOK" 'n
+y
+y
+y
+y
+y
+y
+
+
+'
+  expect_rc 1 "v061: decline at the first gap prompt stops the push" $?
+  n=$(v061_count "Continue anyway?" "$OUT")
+  if [ "$n" = "1" ]; then ok "v061: decline at the first gap asks exactly one prompt"; else bad "v061: decline at the first gap asks exactly one prompt (got $n)"; fi
+  expect_grep "v061: the declined tool's install next-step is printed" "$OUT" "Next steps: install gitleaks"
+  expect_no_grep "v061: no check runs after a first-gap decline (30-file-hygiene header absent)" "$OUT" "— check: 30-file-hygiene.sh"
+  expect_no_grep "v061: no gap is recorded accepted after a decline" "$OUT" "coverage gap confirmed by the user"
+
+  # (b) "y" at the first gap, "n" at the second (shellcheck):
+  # the first acceptance is recorded, the decline aborts
+  # before the check after shellcheck (50-repo-checks).
+  local RB="$WORK/r-v061-1b"; v061_mk_repo "$RB"
+  v061_run_hook "$RB" "$HOOK" 'y
+n
+y
+y
+y
+y
+
+
+'
+  expect_rc 1 "v061: decline at the second gap prompt stops the push" $?
+  n=$(v061_count "Continue anyway?" "$OUT")
+  if [ "$n" = "2" ]; then ok "v061: accept-then-decline asks exactly two prompts"; else bad "v061: accept-then-decline asks exactly two prompts (got $n)"; fi
+  expect_grep "v061: the accepted first gap reaches the shellcheck tier" "$OUT" "— check: 40-shellcheck.sh"
+  expect_grep "v061: the report records the first gap as skipped" "$OUT" "gitleaks: skipped"
+  expect_grep "v061: the report carries the accepted-gap skip note" "$OUT" "coverage gap accepted for this push"
+  expect_no_grep "v061: no check runs after the second-gap decline (50-repo-checks header absent)" "$OUT" "— check: 50-repo-checks.sh"
+
+  # (c) A patterns FINDING (not a gap) does NOT abort: every
+  # check still runs, the report prints, and the push stops
+  # on the finding alone. (Pins behaviour that must not
+  # change — passes before and after the fix.)
+  local RC1="$WORK/r-v061-1c"; v061_mk_repo "$RC1" finding
+  v061_run_hook "$RC1" "$HOOK" 'y
+y
+y
+y
+y
+y
+y
+y
+
+
+'
+  expect_rc 1 "v061: a patterns finding (not a gap) still stops the push" $?
+  expect_grep "v061: a finding does not abort — the last check still runs" "$OUT" "— check: 92-typos.sh"
+  expect_grep "v061: a finding does not abort — the review report prints" "$OUT" "review report (ns-24)"
+
+  # (d) REPOKIT_ALLOW_COVERAGE_GAPS=1: no prompts, no abort,
+  # the run completes every check.
+  local RD="$WORK/r-v061-1d"; v061_mk_repo "$RD"
+  v061_run_hook "$RD" "$HOOK" '
+
+
+' REPOKIT_ALLOW_COVERAGE_GAPS=1
+  expect_rc 0 "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 completes the push" $?
+  expect_no_grep "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 asks no prompt" "$OUT" "Continue anyway?"
+  expect_grep "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 runs the last check" "$OUT" "— check: 92-typos.sh"
+
+  # (e) Memoized decline across TWO ranges in one invocation:
+  # the second range replays the memo (the "already answered"
+  # line), does not re-ask, and also aborts before its later
+  # checks. Fragility note: this depends on the dispatcher
+  # looping both piped ref lines in one process with one
+  # per-push memo file; if the harness ever splits ranges
+  # across processes this case needs rework, not deletion.
+  local RE="$WORK/r-v061-1e"; v061_mk_repo "$RE"
+  local tip_e base_e
+  tip_e=$(git -C "$RE" rev-parse HEAD); base_e=$(git -C "$RE" rev-parse HEAD~1)
+  V061_REFLINES="refs/heads/main $tip_e refs/heads/main $base_e
+refs/heads/side $tip_e refs/heads/side $base_e"
+  v061_run_hook "$RE" "$HOOK" 'n
+y
+y
+y
+y
+y
+y
+
+
+'
+  local rc_1e=$?
+  unset V061_REFLINES
+  expect_rc 1 "v061: a memoized decline stops the second range too" $rc_1e
+  expect_grep "v061: the second range replays the memo instead of re-asking" "$OUT" "already answered"
+  n=$(v061_count "— check: 20-gitleaks.sh" "$OUT")
+  if [ "$n" = "2" ]; then ok "v061: both ranges reach the gitleaks tier"; else bad "v061: both ranges reach the gitleaks tier (got $n)"; fi
+  n=$(v061_count "— check: 30-file-hygiene.sh" "$OUT")
+  if [ "$n" = "0" ]; then ok "v061: neither range runs past the declined gap"; else bad "v061: neither range runs past the declined gap (got $n)"; fi
+
+  # ======================================================
+  # ITEM 2 — unified gap-answer reading: an unrecognized
+  # line is NOT an answer. The helper re-asks ("answer y or
+  # n") and reads again within the same deadline; recognized
+  # tokens are y/yes (accept) and n/no/empty (decline — the
+  # [y/N] default); EOF/timeout still fail closed.
+  # ======================================================
+  # (a) The typeahead collision: a queued "y" plus a typed
+  # "y" merge into the line "yy" — re-ask, then accept.
+  v061_gap_unit 'yy
+y
+'
+  expect_rc 0 "v061: a merged 'yy' line is re-asked, then the real answer accepts" $?
+  expect_grep "v061: the 'yy' collision prints the re-ask" "$OUT" "answer y or n"
+  # (b) Any other junk line behaves the same.
+  v061_gap_unit 'maybe
+y
+'
+  expect_rc 0 "v061: a junk line is re-asked, then the real answer accepts" $?
+  expect_grep "v061: the junk line prints the re-ask" "$OUT" "answer y or n"
+  # (c) A recognized decline is immediate — no re-ask.
+  v061_gap_unit 'n
+'
+  expect_rc 1 "v061: a plain 'n' declines" $?
+  expect_no_grep "v061: a plain 'n' is not re-asked" "$OUT" "answer y or n"
+  # (d) A recognized accept is immediate — no re-ask.
+  v061_gap_unit 'y
+'
+  expect_rc 0 "v061: a plain 'y' accepts" $?
+  expect_no_grep "v061: a plain 'y' is not re-asked" "$OUT" "answer y or n"
+  # (e) A bare Enter is the [y/N] default: decline, no re-ask.
+  v061_gap_unit '
+'
+  expect_rc 1 "v061: a bare Enter declines (the [y/N] default)" $?
+  expect_no_grep "v061: a bare Enter is not re-asked" "$OUT" "answer y or n"
+
+  # (f) Dispatcher-level: the "yy" collision at the gitleaks
+  # prompt, then clean answers — the push proceeds past the
+  # gitleaks tier and the report records its gap accepted.
+  local RF="$WORK/r-v061-2f"; v061_mk_repo "$RF"
+  v061_run_hook "$RF" "$HOOK" 'yy
+y
+y
+y
+y
+y
+y
+
+
+'
+  expect_rc 0 "v061: a 'yy' collision at the gitleaks prompt does not stop the push" $?
+  expect_grep "v061: the dispatcher-level collision prints the re-ask" "$OUT" "answer y or n"
+  expect_grep "v061: the push proceeds past the gitleaks tier after the re-ask" "$OUT" "— check: 30-file-hygiene.sh"
+  expect_grep "v061: the report records the gitleaks gap as accepted after the re-ask" "$OUT" "gitleaks: skipped"
+  expect_no_grep "v061: no decline line for gitleaks after the re-ask" "$OUT" "was not confirmed"
+
+  # (g) The same semantics at a second tier, driven at the
+  # wrapper level (tools/checks/40-shellcheck.sh invoked
+  # directly with a fabricated range — dispatcher-level
+  # would need the gitleaks tier answered first, which case
+  # (f) already covers; the wrapper is where the tier's own
+  # helper call lives).
+  local RG="$WORK/r-v061-2g"; v061_mk_repo "$RG"
+  local tip_g base_g
+  tip_g=$(git -C "$RG" rev-parse HEAD); base_g=$(git -C "$RG" rev-parse HEAD~1)
+  ( cd "$RG" && printf 'yy\ny\n' | env -u GITHUB_ACTIONS \
+      PATH="$MINPATH" RANGE="$base_g..$tip_g" TDIR="$T" \
+      script -qec 'sh -c "\"\$TDIR/tools/checks/40-shellcheck.sh\" \"\$RANGE\""' \
+      /dev/null ) >"$OUT" 2>&1
+  expect_rc 0 "v061: a 'yy' collision at the shellcheck tier is re-asked, then accepts" $?
+  expect_grep "v061: the shellcheck tier prints the re-ask" "$OUT" "answer y or n"
+  expect_no_grep "v061: no decline line for shellcheck after the re-ask" "$OUT" "was not confirmed"
+
+  # ======================================================
+  # ITEM 3 — the tool provisioner: `repo-kit install-tools`.
+  # Hermetic: a stub curl on PATH logs its argv and serves
+  # fixture bytes (never the real archives, so no happy-path
+  # install can be faked — happy-path assertions stay at
+  # dry-run/plan level; the real install is verified
+  # separately by the coordinator). REPOKIT_TOOLS_DIR points
+  # the installs at scratch.
+  # ======================================================
+  local CBIN="$WORK/v061-curlbin"; mkdir -p "$CBIN"
+  cat > "$CBIN/curl" <<'EOF'
+#!/bin/sh
+echo "$@" >> "$CURL_LOG"
+printf 'v061-fixture-bytes-not-a-real-archive'
+EOF
+  chmod +x "$CBIN/curl"
+  local CURL_LOG="$WORK/v061-curl.log"
+
+  # (a) --dry-run: the plan names every binary tool with its
+  # pinned version; nothing is downloaded or installed.
+  local TD_A="$WORK/v061-tools-a"
+  : > "$CURL_LOG"
+  CURL_LOG="$CURL_LOG" REPOKIT_TOOLS_DIR="$TD_A" \
+    PATH="$CBIN:$MINPATH" \
+    python3 "$T/install/repo-kit" install-tools --dry-run \
+      --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "v061: install-tools --dry-run exits 0" $?
+  local tool
+  for tool in gitleaks shellcheck osv-scanner jscpd opengrep hadolint typos; do
+    expect_grep "v061: the dry-run plan names $tool" "$OUT" "$tool"
+  done
+  expect_grep "v061: the dry-run plan carries the pinned gitleaks version" "$OUT" "8.30.1"
+  expect_grep "v061: the dry-run plan carries the pinned typos version" "$OUT" "1.53.0"
+  expect_grep "v061: the dry-run plan prints a download URL" "$OUT" "https://"
+  if [ ! -e "$TD_A" ] || [ -z "$(ls -A "$TD_A" 2>/dev/null)" ]; then ok "v061: --dry-run installs nothing (tools dir absent or empty)"; else bad "v061: --dry-run installs nothing (tools dir absent or empty)"; fi
+  if [ ! -s "$CURL_LOG" ]; then ok "v061: --dry-run downloads nothing (curl never invoked)"; else bad "v061: --dry-run downloads nothing (curl never invoked)"; fi
+
+  # (b) Hash refusal: the stub serves bytes whose sha256
+  # cannot match the pin — the download is refused, named
+  # as a sha256 failure, and nothing is installed.
+  local TD_B="$WORK/v061-tools-b"
+  : > "$CURL_LOG"
+  CURL_LOG="$CURL_LOG" REPOKIT_TOOLS_DIR="$TD_B" \
+    PATH="$CBIN:$MINPATH" \
+    python3 "$T/install/repo-kit" install-tools \
+      --tooling "$T" >"$OUT" 2>&1
+  expect_rc 1 "v061: a download whose sha256 mismatches the pin is refused (non-zero exit)" $?
+  expect_grep "v061: the refusal names sha256" "$OUT" "sha256"
+  if [ ! -e "$TD_B/gitleaks" ]; then ok "v061: the refused download is not installed"; else bad "v061: the refused download is not installed"; fi
+
+  # (c) The requested URL carries the pinned version from
+  # tools/dependencies.txt — the pin comes from the manifest.
+  local TD_C="$WORK/v061-tools-c"
+  : > "$CURL_LOG"
+  CURL_LOG="$CURL_LOG" REPOKIT_TOOLS_DIR="$TD_C" \
+    PATH="$CBIN:$MINPATH" \
+    python3 "$T/install/repo-kit" install-tools \
+      --tooling "$T" >"$OUT" 2>&1
+  expect_grep "v061: the provisioner requests the gitleaks download" "$CURL_LOG" "gitleaks"
+  expect_grep "v061: the requested gitleaks URL carries the pinned version 8.30.1" "$CURL_LOG" "8.30.1"
+
+  # (d) Setup integration: `repo-kit setup`'s door, with the
+  # gate engines missing (minimal PATH), attempts an install
+  # through the provisioner — proven by the stub curl log.
+  # Driven at door level with --local-only (the hosted phase
+  # is out of scope here and would need the network); the
+  # provisioner hookup lives in the local door.
+  local RS3="$WORK/r-v061-3d"
+  git init -q -b main "$RS3"; git -C "$RS3" config user.email t@t; git -C "$RS3" config user.name t
+  : > "$CURL_LOG"
+  printf 'none\n\n\n\n' | CURL_LOG="$CURL_LOG" \
+    REPOKIT_TOOLS_DIR="$WORK/v061-tools-d" \
+    PATH="$CBIN:$MINPATH" \
+    python3 "$T/install/repo-kit" setup "$RS3" --tooling "$T" \
+      --local-only >"$OUT" 2>&1
+  if [ -s "$CURL_LOG" ]; then ok "v061: setup's door attempts a tool install when gate engines are missing"; else bad "v061: setup's door attempts a tool install when gate engines are missing (curl never invoked)"; fi
+
+  # (d2-d5) Minor 4 (owner ruling): INTERACTIVE setup asks
+  # once, default yes, before provisioning. Case (d) above
+  # is piped (non-interactive) and fully cold, so it keeps
+  # provisioning unasked and is unchanged. These drive the
+  # door under a pty (stdin is a tty; the prompt itself is
+  # on /dev/tty), answers pre-fed, --no-defaults so the
+  # defaults offer does not consume them.
+  v061_setup_pty() {
+    local repo=$1 answers=$2 tdir=$3; shift 3
+    printf '%s' "$answers" | env -u GITHUB_ACTIONS \
+      CURL_LOG="$CURL_LOG" REPOKIT_TOOLS_DIR="$tdir" \
+      PATH="$CBIN:$MINPATH" script -qec \
+      "python3 $T/install/repo-kit setup $repo --tooling $T --local-only --no-defaults $*" \
+      /dev/null >"$OUT" 2>&1
+    return $?
+  }
+  # (d2) "n": no install attempted, remedy named, exit 0 —
+  # declining is the interactive --no-tools, not a failure.
+  local RS3N="$WORK/r-v061-3d2"
+  git init -q -b main "$RS3N"; git -C "$RS3N" config user.email t@t; git -C "$RS3N" config user.name t
+  : > "$CURL_LOG"
+  v061_setup_pty "$RS3N" 'n
+' "$WORK/v061-tools-d2"
+  expect_rc 0 "v061: declining the provisioning prompt still exits 0" $?
+  expect_grep "v061: interactive setup asks before provisioning" "$OUT" "Install the missing gate tools now? \[Y/n\]"
+  if [ ! -s "$CURL_LOG" ]; then ok "v061: a declined provisioning prompt downloads nothing (curl never invoked)"; else bad "v061: a declined provisioning prompt downloads nothing (curl never invoked)"; fi
+  expect_grep "v061: the decline note says tools are still missing" "$OUT" "provisioning declined"
+  expect_grep "v061: the decline note names the remedy" "$OUT" "run \`repo-kit install-tools\`"
+  # (d3) An unrecognized line is re-asked, then "n" declines.
+  local RS3J="$WORK/r-v061-3d3"
+  git init -q -b main "$RS3J"; git -C "$RS3J" config user.email t@t; git -C "$RS3J" config user.name t
+  : > "$CURL_LOG"
+  v061_setup_pty "$RS3J" 'maybe
+n
+' "$WORK/v061-tools-d3"
+  expect_rc 0 "v061: junk-then-n at the provisioning prompt exits 0" $?
+  expect_grep "v061: an unrecognized answer is re-asked" "$OUT" "answer y or n"
+  if [ ! -s "$CURL_LOG" ]; then ok "v061: junk-then-n downloads nothing (curl never invoked)"; else bad "v061: junk-then-n downloads nothing (curl never invoked)"; fi
+  # (d4) A bare Enter is the default YES: install attempted
+  # (stub curl log; the fixture bytes then fail the hash
+  # check, as in (b), so no exit-code claim here).
+  local RS3Y="$WORK/r-v061-3d4"
+  git init -q -b main "$RS3Y"; git -C "$RS3Y" config user.email t@t; git -C "$RS3Y" config user.name t
+  : > "$CURL_LOG"
+  v061_setup_pty "$RS3Y" '
+' "$WORK/v061-tools-d4"
+  expect_grep "v061: interactive setup asks before provisioning (default-yes case)" "$OUT" "Install the missing gate tools now? \[Y/n\]"
+  if [ -s "$CURL_LOG" ]; then ok "v061: a bare Enter at the provisioning prompt attempts the install"; else bad "v061: a bare Enter at the provisioning prompt attempts the install (curl never invoked)"; fi
+  # (d5) --no-tools never prompts, even interactively —
+  # and the closing notes still name the missing tools
+  # and the remedy, as the --no-tools help promises.
+  local RS3O="$WORK/r-v061-3d5"
+  git init -q -b main "$RS3O"; git -C "$RS3O" config user.email t@t; git -C "$RS3O" config user.name t
+  : > "$CURL_LOG"
+  v061_setup_pty "$RS3O" '' "$WORK/v061-tools-d5" --no-tools
+  expect_rc 0 "v061: interactive --no-tools exits 0" $?
+  expect_no_grep "v061: --no-tools never prompts" "$OUT" "Install the missing gate tools now?"
+  if [ ! -s "$CURL_LOG" ]; then ok "v061: --no-tools downloads nothing (curl never invoked)"; else bad "v061: --no-tools downloads nothing (curl never invoked)"; fi
+  expect_grep "v061: --no-tools closing note says provisioning was skipped" "$OUT" "provisioning skipped (--no-tools)"
+  expect_grep "v061: --no-tools closing note names the remedy" "$OUT" "\`repo-kit install-tools\` installs them all"
+
+  # (e) Structural pin shape (review fix pass, Major 1):
+  # every _DARWIN_PINS value is a full 64-char lowercase-hex
+  # sha256, and the pin set equals the darwin asset set in
+  # _BINARY_TOOL_SPECS, both directions. Platform-independent
+  # — the darwin path has no other discriminating coverage,
+  # which is how a truncated 47-char pin shipped.
+  python3 - "$T" >"$OUT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, re, sys
+t = sys.argv[1]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v061_pins", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v061_pins", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+bad = [(tool, arch, pin)
+       for tool, pins in rk._DARWIN_PINS.items()
+       for arch, pin in pins.items()
+       if not re.fullmatch(r"[0-9a-f]{64}", pin)]
+assert not bad, f"malformed darwin pins: {bad}"
+pin_pairs = {(tool, arch)
+             for tool, pins in rk._DARWIN_PINS.items()
+             for arch in pins}
+asset_pairs = {(tool, arch)
+               for tool, spec in rk._BINARY_TOOL_SPECS.items()
+               for (plat, arch) in spec["assets"]
+               if plat == "darwin"}
+assert pin_pairs == asset_pairs, (
+    f"darwin pin/asset mismatch: "
+    f"pins-only={sorted(pin_pairs - asset_pairs)} "
+    f"assets-only={sorted(asset_pairs - pin_pairs)}")
+print("DARWIN-PINS-OK")
+PYEOF
+  expect_rc 0 "v061: every darwin pin is a 64-char sha256 and the pin set matches the darwin asset set" $?
+  expect_grep "v061: the darwin pin structure check ran" "$OUT" "DARWIN-PINS-OK"
+
+  # ======================================================
+  # ITEM 4 — dashboard surfacing in setup's hosted phase:
+  # _surface_dashboard(tooling, repo, target) in
+  # install/repo-kit. Driven by loading the module (the
+  # units section's precedent) with a stub gh on PATH: the
+  # stub logs argv (and any --input body) to $GH_LOG and
+  # answers `api --method GET repos/...` with a homepage
+  # the case controls via $V061_HOMEPAGE.
+  # ======================================================
+  local GBIN="$WORK/v061-ghbin"; mkdir -p "$GBIN"
+  cat > "$GBIN/gh" <<'EOF'
+#!/bin/sh
+echo "$@" >> "$GH_LOG"
+case "$*" in
+  *--input*) printf 'BODY: %s\n' "$(cat)" >> "$GH_LOG" ;;
+esac
+case "$*" in
+  "api --method GET repos/"*) printf '{"homepage": "%s"}\n' "$V061_HOMEPAGE" ;;
+  *) printf '{}\n' ;;
+esac
+EOF
+  chmod +x "$GBIN/gh"
+  local GH_LOG="$WORK/v061-gh.log"
+  local DASH_URL="https://someowner.github.io/somerepo/"
+  # v061_surface REPO — run _surface_dashboard once; the
+  # returned notes are printed between markers into $OUT.
+  v061_surface() {
+    python3 - "$T" "$1" >"$OUT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, sys
+t, repo = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v061", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v061", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+notes = rk._surface_dashboard(t, repo, "someowner/somerepo")
+print("NOTES-BEGIN")
+for note in notes:
+    print(note)
+print("NOTES-END")
+PYEOF
+    return $?
+  }
+  v061_mk_dash_repo() {
+    git init -q -b main "$1"; git -C "$1" config user.email t@t; git -C "$1" config user.name t
+    printf '# Fixture Title\n\nbody text\n' > "$1/README.md"
+    git -C "$1" add -A; git -C "$1" commit -qm init
+  }
+
+  # (a) Homepage already set: never PATCHed; the notes carry
+  # the dashboard URL without claiming the homepage was set.
+  local RDA="$WORK/r-v061-4a"; v061_mk_dash_repo "$RDA"
+  : > "$GH_LOG"
+  ( export PATH="$GBIN:$PATH" GH_LOG="$GH_LOG" \
+      V061_HOMEPAGE="https://example.com/already"; \
+    v061_surface "$RDA" )
+  expect_no_grep "v061: a repo with a homepage already set is never PATCHed" "$GH_LOG" "PATCH"
+  expect_grep "v061: the notes include the dashboard URL" "$OUT" "$DASH_URL"
+  expect_no_grep "v061: the notes do not claim the homepage was set" "$OUT" "set the homepage"
+
+  # (b) Homepage empty: it is set via PATCH carrying the
+  # dashboard URL, and the README gains the URL exactly once.
+  local RDB="$WORK/r-v061-4b"; v061_mk_dash_repo "$RDB"
+  : > "$GH_LOG"
+  ( export PATH="$GBIN:$PATH" GH_LOG="$GH_LOG" \
+      V061_HOMEPAGE=""; v061_surface "$RDB" )
+  expect_grep "v061: an empty homepage is PATCHed" "$GH_LOG" "PATCH"
+  expect_grep "v061: the PATCH carries the dashboard URL" "$GH_LOG" "$DASH_URL"
+  n=$(v061_count "$DASH_URL" "$RDB/README.md")
+  if [ "$n" = "1" ]; then ok "v061: the README gains the dashboard URL exactly once"; else bad "v061: the README gains the dashboard URL exactly once (got $n)"; fi
+
+  # (c) Idempotence: a second run (the stub now reports the
+  # homepage set) issues no PATCH and leaves the README
+  # byte-identical, still with exactly one URL.
+  : > "$GH_LOG"
+  ( export PATH="$GBIN:$PATH" GH_LOG="$GH_LOG" \
+      V061_HOMEPAGE="$DASH_URL"; v061_surface "$RDB" )
+  expect_no_grep "v061: the second run issues no PATCH once the homepage is set" "$GH_LOG" "PATCH"
+  n=$(v061_count "$DASH_URL" "$RDB/README.md")
+  if [ "$n" = "1" ]; then ok "v061: the README still carries the dashboard URL exactly once after the second run"; else bad "v061: the README still carries the dashboard URL exactly once after the second run (got $n)"; fi
+  local md_before md_after
+  md_before=$(md5sum "$RDB/README.md")
+  ( export PATH="$GBIN:$PATH" GH_LOG="$GH_LOG" \
+      V061_HOMEPAGE="$DASH_URL"; v061_surface "$RDB" )
+  md_after=$(md5sum "$RDB/README.md")
+  if [ "$md_before" = "$md_after" ]; then ok "v061: a repeat run leaves the README byte-identical"; else bad "v061: a repeat run leaves the README byte-identical"; fi
+}
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"

@@ -4281,6 +4281,975 @@ commit as the work itself**:
   devbox via Muse Code, or outside it via the
   Muse agent, both under ADR-011's
   artifact/adapter rule.
+- [ ] ns-50 · OWNER FEEDBACK (2026-12-08 evening,
+  on the ns-47 digest): (1) BUILD CADENCE
+  ASSENTED — the owner agreed with the
+  builder-proposed cadence: at most ONE code
+  round in flight beyond the last merged
+  release; decision-free spikes / designs /
+  decision-prep run ahead without limit, and
+  when the owner authorizes continued work on
+  a project, decision-free spikes are expected
+  to run, not wait. (2) BROKER DEFAULT
+  DIRECTION (feeds ns-46 D1; stated by the
+  owner as his reasoning on the decision —
+  recorded as direction, to be confirmed as a
+  ruling when the digest is re-presented):
+  PR-Agent needs an OpenAI-compatible API
+  endpoint; OpenCode Zen's free models are
+  OpenCode-client-only and cannot serve it.
+  The only free endpoint at or above the
+  capability floor (DeepSeek-4.1-class;
+  anything weaker is judged useless for PR
+  review) is NVIDIA NIM. Direction: NIM as
+  the broker's free default for ALL THREE
+  consumers (PR-Agent, the judgment panel,
+  generated BLUF/digest text), with a
+  documented recommendation that users with a
+  paid key use it instead (NIM is slow and
+  times out; acceptable for async CI work).
+  OpenRouter free tier considered and set
+  aside by the owner (models too weak today).
+  (3) SPIKES STARTED on owner go (2026-12-08):
+  ns-37 Beads adoption spike, ns-32 Presidio
+  spike, mutation prototype — reports land in
+  review/spikes/2026-12-08-*.md.
+- [ ] ns-51 · DOCKER-CONDITIONAL TOOLS (owner
+  direction, 2026-12-08): Docker-related tools
+  (hadolint today; Trivy if adopted) should be
+  installed and run ONLY when the repo has a
+  Docker surface (Dockerfiles, compose files,
+  images) — the same detect-then-provision
+  pattern as language tooling: no Docker
+  surface, no install, no check. Design into
+  the next round: detection markers, what
+  `repo-kit env` provisions conditionally, and
+  the check tier's behaviour when the surface
+  appears mid-history. Feeds the Trivy scope
+  decision (ns-47 queue item 2), which remains
+  open on the vulnerability-scanning axis.
+- [ ] ns-52 · WHOLE-REPO SCAN MODE (owner
+  proposal, 2026-12-08; name to workshop —
+  "fresh start" is his placeholder, "baseline"
+  is the builder's suggestion): every check
+  that is normally scoped to the pushed /
+  PR range should also be runnable across the
+  WHOLE repository. Two motivating cases:
+  (a) adopting repo-kit in an existing repo —
+  range-scoped checks never look at the
+  project to date; (b) new machinery landing
+  in a repo-kit release (e.g. the SAST tier in
+  0.6.0) never scans anything written before
+  it arrived. Setup should PROMPT for a
+  whole-repo run at adoption. Local tooling is
+  straightforward (run the dispatcher over the
+  full tree); the CI initiation path is the
+  open design question — options to work:
+  workflow_dispatch full-scan mode on the gate
+  workflow; a local baseline run at setup with
+  the report committed; or both. Design +
+  naming in the next round; not a build yet.
+- [ ] ns-53 · SELF-MODIFICATION ON THE TOOLING
+  REPO ITSELF (owner question, 2026-12-08
+  evening; answered from the built ns-19 code,
+  tools/self_modification.py): on the repo-kit
+  repo itself the classification fires on most
+  pushes — correctly: the tooling prefixes
+  apply precisely because the repo carries
+  both kit markers, and most repo-kit work
+  touches tools/, hooks/, install/, tests/.
+  PERSONAL mode: escalation lines + stamp
+  fields, the push proceeds — the owner's own
+  flow is unaffected beyond the loud flag.
+  AGENT mode: the push blocks and the one-push
+  override does not bypass. NO repo-keyed
+  carve-out exists, and none should be added:
+  an exception for "this repo is the tooling
+  repo" would open the hole exactly where the
+  check matters most. The designed release
+  valve is the human gate — agent-built gate
+  changes land through the human's merge
+  (today's courier/PR pattern; in devbox, the
+  supervisor pushes under human approval).
+  OPEN REFINEMENT for the owner (not decided):
+  as built, agent mode blocks the push itself,
+  even to a feature branch for PR review. An
+  alternative shape — agent may push branches;
+  the control is Variant B + human merge —
+  is feasible (pre-push sees the target refs)
+  but unbuilt. Ruling needed before the
+  agentic loop is built on repo-kit itself
+  (ns-30 / devbox), not before.
+  SPIKE RESULT (2026-12-08, review/spikes/
+  2026-12-08-agent-branch-push-spike.md):
+  build cost is CONTAINED — a fix-pass-sized
+  builder item, not a machinery project
+  (self_modification.py needs zero changes;
+  the work is hooks/pre-push carrying the
+  remote ref per range, stamp plumbing, one
+  enforced.env key, ~25–40 suite cases).
+  Sharper problem found: in agent mode a
+  FIRST branch push in a tooling repo scans
+  the tip's whole history, whose root commit
+  adds the gate itself — today an agent
+  cannot push a first branch in repo-kit at
+  all, even for non-gate work.
+  RECOMMENDATION: branch-push mechanics
+  behind a SUPERVISOR-side opt-in — the flag
+  lives in supervisor-written enforced.env,
+  NEVER repo config (repo-kit.toml is
+  agent-writable; a repo-config opt-in is
+  self-granted permission, an ADR-001
+  violation). Default off = status quo
+  bit-for-bit; enabled only for Variant B
+  repos (under Variant A the agent could
+  open AND merge its own gate-weakening PR).
+  Protected set defaults to refs/heads/main
+  + all tags. REQUIRED companion change: CI
+  must label self-modifying PRs (a ~20-line
+  warnings line in ci_checks.py, printed by
+  released-tooling gate/gate) — control moved
+  to merge without the signal moved too is
+  an uninformed control. Devbox condition:
+  the supervisor pins the agent's TOOLING
+  checkout to a release/main, never the
+  branch under construction. SEQUENCING:
+  build in the round where ns-30's loop
+  first needs to publish gate changes; until
+  an agent loop is actually pushing, the
+  status quo costs nothing. Awaiting owner
+  ruling when the loop build is scheduled.
+  OWNER ASSENT (2026-12-08 late, on the
+  voice-note summary; may add feedback after
+  reading the spike): the branch-push /
+  merge-control SHAPE is approved.
+  DEFAULT-ON QUESTION (owner instinct vs
+  spike's opt-in): the owner argues the shape
+  should be the DEFAULT on any Variant B
+  repo, not an opt-in — an opt-in nobody
+  finds is the block with extra steps, and
+  an unexplained block is how users
+  uninstall tools. Builder response: AGREE,
+  with one amendment — "Variant B" must be
+  VERIFIED, not declared: the supervisor
+  checks at session start that the repo's
+  ruleset still requires human approval
+  (rulesets can be weakened after
+  provisioning; trust the platform's current
+  state, not the provisioning record).
+  Caveats on record: the behaviour change
+  ships with a loud release note; release
+  branches stay locally blocked (rulesets
+  do not cover them); the CI signal (ns-55)
+  must ship WITH the shape, not after it.
+  Final ruling lands when the build round
+  is scheduled.
+- [ ] ns-54 · SPLIT BROKER DEFAULT + DIGEST
+  PLACEMENT (owner direction-in-discussion,
+  2026-12-08 evening; refines ns-50 item (2),
+  NOT yet a ruling): the owner proposes the
+  broker default split by consumer class —
+  (a) PR-Agent is the only consumer that needs
+  a raw LLM API key plugged into an existing
+  tool → default NVIDIA NIM (pending the
+  fact-check spike below); (b) the judgment
+  panel and generated BLUF/digest text are
+  tasks where the kit itself drives an agent
+  → default OpenCode + Zen (headless), setup
+  recommending the user create a free
+  OpenCode account and generate their own Zen
+  key, while (owner's recollection, BEING
+  FACT-CHECKED) Zen also works keyless out of
+  the box on shared pooled limits. Builder's
+  note: the split follows the ns-46
+  per-function-override principle applied at
+  the default layer; the panel needs an agent
+  harness anyway (tools, file reads), so a raw
+  completion endpoint was never sufficient for
+  it. DIGEST PLACEMENT (owner question):
+  builder recommendation — BOTH, different
+  scopes, one source: the PR description
+  carries the ROUND digest (this PR's
+  features, decisions made, decisions this PR
+  needs) because the PR is where the merge
+  decision happens; the project-state
+  dashboard carries the CUMULATIVE digest
+  (since-last-review across PRs, standing
+  gaps, the gate queue). Both render from the
+  same ledger/gate records, generated at
+  render time, never stored (the 2026-12-01
+  design). Awaiting owner ruling.
+  FACT-CHECK SPIKE RUNNING (2026-12-08):
+  review/spikes/2026-12-08-free-endpoints-
+  factcheck.md — verifies (1) no other free
+  third-party-usable endpoints beyond NIM /
+  OpenRouter, (2) OpenRouter free roster all
+  below the DeepSeek-4.1 floor, (3) the Zen
+  keyless/shared-pool recollection.
+  FACT-CHECK RESULTS (2026-12-08, same spike):
+  Premise 1 REFUTED in letter — Groq, Gemini
+  API, Cohere, GitHub Models, Cloudflare,
+  SambaNova all offer genuinely free
+  any-client API access (Mistral's free tier
+  was WITHDRAWN early Nov 2026, keys return
+  402; Cerebras is a card-gated 30-day trial;
+  HF free credits are $0; Together/Fireworks
+  fail) — but through the capability floor
+  the field collapses nearly back to the
+  owner's answer: Groq's best free model
+  benchmarks below DeepSeek V4.1 Flash,
+  GitHub Models caps input at 8K tokens (a PR
+  diff does not fit), Cohere's trial key is
+  terms-barred from production use.
+  Premise 2 PARTLY REFUTED — the OpenRouter
+  free roster turned over: Inkling (975B) is
+  a peer at the floor (ahead of DeepSeek V4
+  Flash on agentic Elo), not a clear
+  inferior; caveats 50 req/day, weekly churn,
+  free serving may train on prompts.
+  Premise 3 PARTLY CONFIRMED with a MATERIAL
+  CORRECTION — keyless Zen access exists on a
+  shared free quota (owner's recollection
+  accurate), BUT a Zen API key is not a
+  free-account artefact: Zen's flow requires
+  billing details and a $20 balance (+fee,
+  auto-reload); free models stay $0/token
+  once keyed. Setup wording must present the
+  key step as billing-backed, never as
+  "generate your free key". Also: the prior
+  spike's "Zen free is OpenCode-only" is
+  corrected in fact (anonymous calls from
+  other harnesses demonstrably succeed) and
+  upheld in policy (the restriction is
+  contractual; Zen-free for PR-Agent stays
+  excluded on terms/churn grounds).
+  NIM terms CONFIRMED from NVIDIA's own FAQ:
+  free, up to 40 RPM most models, no card,
+  DeepSeek V4.1 Flash itself on the free
+  roster — WITH an evaluation-only clause
+  (free use scoped to "internal testing and
+  evaluation purposes, not in production")
+  and models EOL'd to HTTP 410; a terms
+  exposure recorded beside the ns-50
+  direction. MISSED ENDPOINT: the Google
+  Gemini API free tier (Gemini 4 Hydrogen,
+  free of charge per Google's pricing page,
+  any client, no card, LiteLLM-native) clears
+  the floor easily — but ~5 RPM / ~20 RPD
+  (console figures, unverified against a
+  public page) and free-tier prompts/outputs
+  are eligible for Google's product
+  improvement, so it is a per-function
+  OVERRIDE candidate for low-volume
+  non-sensitive work, not the PR-Agent
+  default. NET: the NIM-default direction
+  survives with a corrected justification —
+  not "nothing else exists" but "NIM is the
+  only free endpoint that clears the floor,
+  permits arbitrary clients under its terms,
+  and offers workable volume". The split
+  shape (ns-54) is validated, with the Zen
+  key step reworded as billing-backed.
+  RESOLUTIONS (owner, 2026-12-08 late):
+  (1) SPLIT DEFAULT RULED — no longer a
+  single key for all three consumers. Setup
+  asks "do you have a paid API key?": one
+  paid key may serve every consumer, with
+  per-function scoping (judgment panel /
+  BLUF generation / PR digest / project-state
+  digest / PR-Agent) available via config or
+  a command. The FREE path is framed as a
+  TRIAL: OpenCode (Zen) for the agentic
+  consumers, a free NVIDIA NIM key
+  recommended for PR-Agent, with copy that
+  recommends moving to a paid key to keep
+  the features. NIM terms posture: the free
+  path is presented as trial/evaluation —
+  what NIM's terms permit — with the terms
+  stated at the moment of choice; the kit
+  does not present NIM free as a production
+  entitlement. The free route (NIM / Zen /
+  OpenRouter free) is recommended ONLY when
+  the repo is PUBLIC (free tiers' data
+  terms); private repos get the paid-key
+  recommendation. (2) DIGEST PLACEMENT
+  RULED: both, different scopes, one source
+  (PR description = round digest;
+  project-state dashboard = cumulative
+  digest), as recommended in this entry.
+  (3) ZEN KEY — RECORD IN CONFLICT,
+  UNRESOLVED: the 2026-12-03 finding (devbox
+  research) and the owner's own experience
+  say he generated a Zen key from a free
+  account with personal daily limits and no
+  balance; the 2026-12-08 fact-check spike,
+  reading Zen's current docs, found a
+  billing-backed flow ($20 balance). The
+  flow may have changed between Dec 3 and
+  Dec 8, or the docs describe the paid path
+  while key generation stays free. Decisive
+  check: the owner's own console state (does
+  his key exist with no balance loaded?) —
+  to settle when he is at his laptop. Setup
+  wording stays conservative until resolved.
+  (4) BRANCH-PUSH DESIGN SPIKE STARTED
+  (feeds ns-53's open refinement):
+  review/spikes/2026-12-08-agent-branch-
+  push-spike.md.
+- [ ] ns-55 · CI SIGNAL SURFACING (owner
+  direction-in-discussion, 2026-12-08 late):
+  today the kit's attention-class signals —
+  the self-modification label, tool-version
+  bump recommendations, adoption prompts,
+  every "question for the human" — surface
+  ONLY in the local tooling report; in CI
+  they stand down silently (no human
+  interface) or fail the gate. For a repo
+  developed mostly agentically, the PR is
+  the only human interface, so the signals
+  must live there. Owner's model: GitHub
+  Advanced Security alerts — a finding on
+  the PR with the reason and the line, which
+  the human can approve/dismiss as an extra
+  step, not a bare pass/fail. NOTE: the
+  branch-push spike's ci_checks.py warnings
+  line is only the minimal version of this
+  (a line in the CI report), NOT the alert
+  UX. Routes to design: (a) SARIF upload to
+  code scanning — the real alert/dismissal
+  workflow; free on public repos, but
+  private repos need a GitHub Advanced
+  Security licence, and dismissal state
+  lives in GitHub, not the repo; (b) PR
+  comment + check-run annotations posted by
+  the Reviewer App (ADR-012 identity) —
+  works on every repo, line-level callouts
+  like Advanced Security, dismissal as a
+  repo-committed acknowledgement (fits the
+  kit's state-in-repo philosophy); (c)
+  hybrid by signal class. Design item;
+  scope and route are the owner's decision
+  when designed. The principle is the
+  owner's and is recorded as direction:
+  any signal that needs a human must be
+  able to reach the human where the human
+  actually is.
+- [ ] ns-56 · BEADS CLAIM RECOVERY (owner
+  question, 2026-12-08 late; feeds the ns-37
+  decision): mechanics from the spike —
+  claiming is `bd update --claim` (atomic;
+  sets assignee + in_progress) against the
+  Dolt store under .beads/; NO ordinary git
+  commit per claim — sync rides Beads' own
+  channel (bd dolt push/pull over the git
+  remote, separate refs), and the kit's
+  wrapper pairs claim with a sync push so
+  other agents see it. GAP FOUND: the spike
+  found NO built-in lease expiry / timeout
+  in Beads — a task claimed by an agent that
+  dies stays claimed. ADOPTION CONDITION
+  (added to the ns-37 recommendation): the
+  wrapper/supervisor layer must implement
+  claim recovery — release a session's
+  claims when the supervisor tears the
+  session down (it knows the session died;
+  cleaner than a clock), plus a staleness
+  sweep with a configurable age as backstop,
+  releases always loud, never silent.
+  CORRECTION (community spike, 2026-12-08
+  late, review/spikes/2026-12-08-beads-
+  stale-claims-community.md): the GAP FOUND
+  above is WRONG. Beads v1.3.0 (2026-09-15)
+  shipped a complete lease layer, inside the
+  first spike's own recommended floor
+  (v1.3.4): claims stamp lease_expires_at
+  (default TTL 5 min) + heartbeat_at;
+  `bd heartbeat` renews (owner-only);
+  `bd reclaim --older-than <dur>` is a
+  built-in reaper (default grace 2× TTL);
+  `bd unclaim` is the give-back verb;
+  compare-and-set updates (--if-assignee /
+  --if-status) guard completion. The v1.3.0
+  release notes state the motivation in
+  nearly the owner's words (#4537). The
+  first spike missed the entire layer; the
+  owner called for the community check that
+  caught it. AMENDED CONDITIONS replacing
+  the build-our-own shape above: (1) the
+  staleness sweep is NOT a build item — it
+  is supervisor CONFIGURATION running
+  `bd reclaim` on a timer at ~2× TTL (the
+  official docs prescribe exactly this;
+  expiry is eligibility for reclaim, not
+  automatic revocation — something must run
+  the reaper); (2) teardown release stays,
+  shrunk to a hook calling bd unclaim /
+  scoped reclaim (matches Gas Town's
+  Witness patrol pattern); (3) NEW upstream
+  discipline the original plan missed: the
+  wrapper must HEARTBEAT held claims (5-min
+  default TTL vs long build tasks); close
+  must be a GUARDED close with run-scoped
+  actor identities (Beads has no fencing
+  tokens — stale-owner safety rests on
+  guarded updates); claimable work uses
+  durable issues, not wisps (wisps are
+  unleased). Net: Beads is stronger than
+  the first spike reported; the remaining
+  work is smaller than the bespoke layer
+  that was about to be built.
+  DEVBOX HANDOFF (owner direction,
+  2026-12-08 late): the supervisor
+  requirements (session-start dolt pull +
+  reclaim pass, heartbeat loop inside the
+  5-min TTL, reclaim timer at ~2× TTL,
+  teardown unclaim with run-scoped
+  identities + guarded closes) were sent to
+  the devbox chat to log as a devbox next
+  step. Boundary restated there: repo-kit
+  owns the wrapper + policy; devbox owns
+  the runtime. Hosting answer given to the
+  owner: no always-on host required — the
+  machinery lives exactly while sessions
+  live, inside the supervisor; nothing runs
+  on Beads' servers (no hosted service in
+  this design); CI cron considered and not
+  recommended as primary.
+- [ ] ns-57 · MUTATION PROTOTYPE RESULT
+  (2026-12-08 late, review/spikes/
+  2026-12-08-mutation-prototype.md): the
+  prototype CLEARS the adoption gate set in
+  advance. Changed-scope run on a real
+  historical change (7 lines): 2 mutants,
+  18 s wall-clock; extrapolated ~4 min for a
+  30-line change in this slow sandbox (CI
+  faster; tier is report-first) — time
+  criterion clears. Actionability: 9 of 10
+  genuine sampled survivors actionable (90%)
+  — criterion clears. Whole-module run for
+  reference: 95.7 min — confirms the tier
+  must stay changed-scope only. TWO
+  CONDITIONS for the adoption decision:
+  (1) pin mutmut 2.5.1 — current mutmut
+  3.10.0 is pytest-only and CANNOT drive the
+  kit's shell suite (every mutant would
+  spuriously survive); 2.5.1 works but is an
+  older, unmaintained-generation tool (a
+  real pinning/supply-chain cost; a future
+  pytest unit layer for the tools would
+  unlock mutmut 3 and cut per-mutant cost
+  ~10× — the same upgrade). (2) mutmut
+  2.5.1's counts are approximate — 2 of 12
+  sampled "survivors" were phantoms the
+  suite actually kills; tolerable for a
+  report-first tier, disqualifying for a
+  blocking one. Decision 5 (adopt mutmut
+  CI-only, report-first, changed-functions)
+  is now evidence-complete; ruling is the
+  owner's, with these two conditions
+  attached to the recommendation.
+  EVALUATION SPIKE LANDED (2026-12-08 late,
+  review/spikes/2026-12-08-mutmut-
+  evaluation.md — the history/reputation/CVE
+  due diligence the prototype skipped, run
+  before any ruling per the owner's standing
+  rule): mutmut is Anders Hovmöller's
+  (boxed), since 2016, BSD-3, ~1.6k stars,
+  effectively one lead maintainer. 3.x is
+  actively maintained (3.10.0 days old).
+  2.x is superseded and de facto
+  unmaintained (2.5.1, Aug 2024; nothing in
+  ~26 months; if it breaks, the fix is
+  "migrate to 3.x", not a 2.5.2) with two
+  rot vectors: Python-version shelf life
+  (2.5.1 predates 3.13/3.14) and sdist build
+  friction. CVEs: NONE against mutmut in
+  either generation; the 2.5.1 dependency
+  tree (six small pure-Python deps +
+  whatthepatch) has no advisories; 2.5.1
+  carries no provenance attestations, so
+  the kit's sha256 pin is the only integrity
+  anchor. Language scope confirmed:
+  Python-only — a multi-language tier is an
+  engine family behind one report contract;
+  Python-only v1 is the honest scope for
+  Decision 5. VERDICT: the 2.5.1 pin is
+  defensible for a CI-only, report-first,
+  changed-scope tier, NOT as a permanent or
+  blocking tier; adoption should carry
+  written EXIT TRIGGERS (revisit when CI
+  moves to a Python the pin can't
+  install/parse, or if the kit grows a
+  pytest unit layer). The ~10× per-mutant
+  saving from mutmut 3 is credible as an
+  order of magnitude but contingent on the
+  pytest tests being genuinely unit-level.
+  Standing alternative on record: cosmic-ray
+  (company-backed, runner-agnostic AND
+  maintained) if a maintained engine for
+  the shell suite is ever preferred over a
+  frozen one. Note: 2.5.1 mutates
+  module-level code; 3.x mutates only inside
+  functions — a real coverage hole for CLI
+  tools, and a point in 2.5.1's favour.
+  OWNER LEAN + BUILDER RESPONSE (2026-12-08
+  late): the owner leans toward GATING the
+  kit's-own mutation tier on the pytest unit
+  layer — building on 2.5.1 now and again on
+  3.x later is building twice, and the
+  2.5.1 integration work (runner wiring,
+  phantom-count handling) is mostly
+  throwaway. Builder's original not-gating
+  reasoning (value available now; defects
+  degrade a report, not a gate) was put to
+  him with its own weakness named: the
+  signal is diagnostic, not on any shipping
+  path, so delay costs little, and the
+  classic gate-on-a-gate failure (the unit
+  layer slips forever, the tier never
+  lands) is mitigated by scheduling BOTH in
+  one round — unit layer first item, tier
+  second. THIRD OPTION surfaced from the
+  evaluation spike: cosmic-ray is
+  runner-agnostic AND maintained — adopting
+  it now needs no rebuild when the unit
+  layer lands; it deserves a prototype run
+  before the owner chooses between gating
+  and cosmic-ray. Ruling still the owner's.
+  PRODUCT SHAPE (owner direction): the
+  SHIPPED tier works like the other
+  per-language tooling — setup detects /
+  declares languages and provisions the
+  appropriate mutation engine per language
+  (initial set: Python, JavaScript, Go,
+  Rust), matched to the test runner setup
+  installs for that language. Per-language
+  evaluation + compatibility spike RUNNING:
+  review/spikes/2026-12-08-mutation-per-
+  language.md.
+  PER-LANGUAGE SPIKE RESULT (2026-12-08
+  late, same file): NO test-runner changes
+  anywhere — the kit's four defaults (pytest
+  9.2.0, Vitest 5.1.2, go test, cargo test
+  under llvm-cov) all stand; every mismatch
+  lives in the engine pin, its provisioning
+  shape, or a setup-time gate. Picks:
+  Python — mutmut 3.10.0 for USER projects
+  (the 2.5.1 problem binds repo-kit's own
+  shell suite only); floor ≥3.8.1 is
+  load-bearing (3.8.0 hard-crashed on the
+  kit's exact pytest 9.2.0); cosmic-ray is
+  the fallback where the environment is
+  strictly isolated (mutmut runs pytest
+  in-process — co-install condition).
+  JavaScript — StrykerJS 10.1.1 (never
+  10.1.0, tagged but never published to
+  npm), Node ≥22.18 gate; DANGEROUS FINDING:
+  Stryker ≤10.0.0 on Vitest 5 ran ZERO tests
+  per mutant and reported everything
+  "Survived" — a silent false score with a
+  green-looking dry run; the tier needs a
+  post-provision smoke check for that
+  signature. Go — gremlins 0.8.0 binary pin
+  (cleanest fit; drives go test, consumes
+  the gate's coverage.out; maintenance
+  bursty, 0.x, no CVEs; reject the
+  go-install path). Rust — cargo-mutants
+  27.1.0 binary pin (coexists with
+  llvm-cov; --in-diff = changed-scope CI
+  mode; solo semi-active maintainer →
+  advisory only; ARM64 GAP: verified assets
+  are x86_64-only, aarch64 asset must be
+  confirmed at pin time). The spike also
+  specifies the shared report contract
+  (identity, counts with denominators,
+  per-survivor stable IDs, baseline-validity
+  and tests-actually-ran signals) so
+  survivors read identically across engines.
+  GO/RUST RE-CHECK (2026-12-09, review/
+  spikes/2026-12-09-go-rust-mutation-
+  recheck.md; first spike under the owner's
+  community-discussion rule): BOTH PICKS
+  STAND. Go — gremlins confirmed stronger
+  than first reported (v0.7.0 Dec 1 +
+  v0.8.0 Dec 6, commits landing today, bus
+  factor improved 1 → 2). Strongest
+  challenger gomutants (speed-focused; 19
+  stars, one maintainer, zero adoption) —
+  6–12-month watch. FLAGS: gremlins issue
+  #301 (open --diff wrong-line-selection bug —
+  directly relevant to the tier's
+  changed-scope mode) and an unconfirmed
+  report of v0.6.0 panics under Go 1.26.x —
+  a hands-on Go-version check is owed
+  before pinning. Rust — cargo-mutants
+  stands; on the owner's bar (larger team /
+  better maintenance) the category offers
+  NO alternative: every challenger is also
+  a one-person project, and adoption is not
+  close (1,436 stars, ~764k downloads,
+  Thoughtworks Radar Trial, Stellar's
+  official docs vs a best challenger at 1
+  star). Honest change: maintenance has
+  genuinely slowed (no release since Jun
+  2026; README self-downgraded to
+  "semi-actively-maintained" Aug 2026);
+  the community complaint is speed at scale
+  (documented 10–33 h full runs), not
+  abandonment — the tier's advisory /
+  diff-scoped posture already prices it in.
+  Strongest challenger mutastic (11
+  releases in its first month; 1 star,
+  32-day-old repo) — ~6-month watch.
+  COMMUNITY YIELD: Reddit EMPTY for both
+  languages; Stack Overflow EMPTY for both;
+  GitHub issues/discussions RICH for both
+  (that is where this conversation lives);
+  practitioner blogs/ADRs rich for Go;
+  users.rust-lang.org thin-to-moderate for
+  Rust.
+  MUTATION SHAPE — OWNER POSITION +
+  FEASIBILITY CONFIRMED (2026-12-09): the
+  owner accepts the picked engines starting
+  REPORT-ONLY, and directs that the tier be
+  built ON TOP of the unit-test layer, so
+  that report-only → blocking is a config
+  change, never a rebuild. Builder confirms
+  the shape is doable, on the kit's existing
+  architecture: engines only ever produce
+  the shared report (the per-language
+  spike's contract already carries a
+  disposition field); what the report DOES
+  is decided by the gate layer, which
+  already has exactly this mechanism —
+  ns-44 advisory checks (run and print,
+  never a pass, flip via --advisory /
+  --blocking or the repokit.advisory-checks
+  config key). So the flip is a policy
+  change at the gate, not an engine change.
+  Consequences: (1) the kit's-own tier is
+  NOT gated on the pytest unit layer —
+  CORRECTED 2026-12-09, see the CORRECTION
+  entry below: it adopts on the pinned
+  mutmut 2.5.1 against the existing shell
+  suite; if a unit layer ever lands, the
+  engine upgrade is a separate decision
+  at that time;
+  (2) the shipped per-language engines are
+  disposition-config from day one, each
+  defaulting to advisory (Rust permanently
+  advisory by default posture, per the
+  semi-active-maintainer finding — still a
+  default, not a hard-code); (3) a flip to
+  blocking for any engine should want its
+  own evidence bar at flip time (stable
+  counts, score trustworthy) — a policy
+  decision then, not a build now. Treat as
+  the Decision 5 shape unless the owner
+  revises.
+  CORRECTION — OWNER'S MUTATION LEAN
+  (2026-12-09, supersedes the ns-57 "OWNER
+  LEAN" record and the earlier wording of
+  the MUTATION SHAPE entry): the owner's
+  lean was NEVER to gate the kit's-own
+  mutation tier on the unit-test layer.
+  His lean, against the builder's
+  don't-gate framing being about
+  gate-vs-report at all: use the OLD
+  pinned mutmut (2.5.1) against the
+  existing shell suite so no unit-test
+  migration has to come first. Two senses
+  of "gate" got tangled in the builder's
+  record and are now separated:
+  (a) sequencing gate — the tier waiting
+  on the unit layer: owner says NO;
+  (b) gate as blocking check — disposition
+  (report-only vs blocking) as config:
+  that is the axis his "built on top of
+  the unit tests" direction addressed,
+  and it stands as recorded in MUTATION
+  SHAPE. Remaining kit's-own engine fork,
+  named not reopened: mutmut 2.5.1 (the
+  owner's stated lean, the default) vs
+  cosmic-ray (maintained, runner-agnostic,
+  also needs no unit layer).
+  DEC-1 ADDENDUM — ONE APP VS TWO: RULED
+  (2026-12-09). TWO GitHub Apps, per the
+  builder recommendation the owner
+  accepted: a Reviewer App whose
+  registration never includes contents
+  write, and a Builder App with contents +
+  PR write. The owner's condition, and the
+  design posture confirmed with the
+  ruling: the BUILDER seat is not
+  internet-facing — egress only to the
+  agentic LLM endpoints it needs, plus
+  supervisor-mediated git with minted
+  tokens; provisioning is pinned, no live
+  downloads. The REVIEW seat is the
+  research-facing one (web, Reddit, Stack
+  Overflow) and hands the builder a narrow
+  scope. So the write-capable identity
+  only ever operates from the
+  least-connected seat, and the
+  broadly-connected seat's identity cannot
+  write code by construction. This matches
+  devbox's existing review/agent instance
+  split; the egress posture itself is
+  devbox's to implement and should be
+  logged on the devbox side when the owner
+  directs. (Owner directed the logging
+  2026-12-09; sent to the devbox chat the
+  same day.)
+  NS-55 ADDENDUM — OWNER FLOOR RULED
+  (2026-12-09): CI attention signals MUST
+  surface on the PR itself; a signal that
+  lives only in CI logs is ruled out as
+  the weakest form — in the owner's words,
+  basically useless. Requirement: a signal
+  should require review — acknowledgement
+  or dismissal — not be ignorable like
+  another "gate passed" line; the
+  strongest form is that the required
+  check cannot go green while an attention
+  signal is unacknowledged. The ROUTE
+  (PR annotations + comment via the
+  Reviewer App / SARIF to code scanning /
+  hybrid) was refreshed for the owner
+  2026-12-09 with the dismissal mechanics
+  compared; the route ruling is his and
+  was still open at this entry's writing.
+  GitLab rendering stands as design
+  insurance only (dec-2 unpromoted): MR
+  discussions (must-resolve) + Code
+  Quality report in the MR + approval
+  rules as merge control.
+  NS-55 UPDATE (2026-12-09): the owner
+  RULED OUT the hybrid — twice the
+  machinery for the same thing. The route
+  decision narrows to ONE of: SARIF to
+  code scanning (his stated concern: not
+  available on private repos without a
+  paid Advanced Security licence) vs PR
+  annotations + comment via the Reviewer
+  App. He asked for (a) demos of both
+  routes to see with his own eyes, and
+  (b) a spike on whether an existing
+  open-source tool already solves this
+  (reviewdog / Danger class) — full
+  history/reputation/CVE treatment +
+  Reddit/SO/GitHub-discussions community
+  check, with the critical fit question
+  being where dismissal state lives and
+  whether the gate can enforce
+  acknowledgement. Spike RUNNING:
+  review/spikes/2026-12-09-ci-signal-
+  tools.md. Route ruling pending demos +
+  spike.
+  CI-SIGNAL TOOLS SPIKE RESULT
+  (2026-12-09, review/spikes/2026-12-09-
+  ci-signal-tools.md): headline — nobody
+  has built the acknowledgement layer; it
+  is a platform feature, not a tool
+  feature. What exists off the shelf is
+  the POSTING layer. Findings:
+  - reviewdog: ADOPT-grade as route 2's
+    posting layer. 9.8k stars, MIT, ~10
+    yrs, single Go binary, sha256-pinnable,
+    immutable releases since v0.21.0. Its
+    github-pr-review reporter posts real
+    review threads — the only tool surface
+    with human dismissal state (thread
+    resolution, gate-readable via GraphQL
+    reviewThreads.isResolved, filterable
+    by reviewdog's __reviewdog__
+    fingerprint; GitHub's require-
+    conversation-resolution ruleset can
+    block merge natively). BUT reviewdog
+    never consults resolution itself and
+    warning-level findings map to a
+    neutral (passing) check — "red until
+    acknowledged" still needs a small
+    kit-built enforcement reader +
+    per-signal fingerprint convention.
+    GitLab side: gitlab-mr-discussion
+    ≥ v0.21.1 posts resolvable discussions,
+    API-readable, native all-discussions-
+    resolved merge block. Caveats: bus
+    factor ≈ 1; CVE-2025-30154 (CVSS 8.6,
+    KEV-listed) compromised reviewdog's
+    action-setup@v1 in Mar 2025 and dumped
+    CI secrets — against the ACTIONS, not
+    the binary (no CVE against the CLI);
+    it defeated tag-pinning → adopt the
+    pinned BINARY only, never the actions.
+  - Danger: DO NOT ADOPT (no
+    acknowledgement record at all;
+    comments rewritten every run; the kit
+    already owns the policy half).
+  - Problem matchers / Checks API
+    annotations: DISQUALIFIED —
+    annotations cannot be dismissed at
+    all. github-comment, Super-Linter,
+    MegaLinter: fire-and-forget.
+  - SARIF contrast: strongest ack model
+    anywhere (dismissal reason enum +
+    comment, all REST-readable, ruleset
+    merge-blocking per tool) — but paid
+    GitHub Code Security on private repos
+    (owner's concern confirmed from
+    GitHub's docs), and its GitLab
+    equivalent is Ultimate-gated → route 1
+    is really TWO platform designs, while
+    route 2 via reviewdog is ONE design
+    across GitHub + GitLab.
+  - Community yield: Reddit EMPTY; Stack
+    Overflow THIN; GitHub issues/
+    discussions RICH — and the gap is the
+    finding: a decade of threads on
+    duplicate/outdated comments, but NO
+    dismissal/acknowledgement feature
+    request in either tracker; neither
+    community ever converged on ack.
+  - Demo correction: third-party SARIF
+    alert pages are NOT anonymously
+    viewable (GitHub requires write
+    permission; anonymous fetches 404) —
+    the SARIF UI is fully visible only on
+    repos the viewer can write to.
+  Route ruling is now the owner's with
+  full evidence; builder recommendation:
+  route 2 (reviewdog posting layer +
+  small kit-built enforcement reader).
+  OWNER LEAN + CORRECTIONS (2026-12-09):
+  the owner leans route 2 + reviewdog,
+  conditional on reviewdog genuinely
+  reducing kit-built machinery. Builder
+  accounting given: reviewdog removes the
+  posting layer (diff-line filtering,
+  dedup across runs, outdated-comment
+  handling, review-API mechanics, the
+  GitLab reporter) — the layer with a
+  decade of edge cases; the kit-built
+  residue is emitting its signals in a
+  format reviewdog consumes (rdjson /
+  SARIF) and invoking it with the
+  Reviewer App token. Condition met on
+  the evidence; lock-in awaited.
+  TWO BUILDER CORRECTIONS owned the same
+  day: (1) GitHub DOES have require-
+  conversation-resolution (branch
+  protection + rulesets) for REVIEW
+  THREADS — the builder's earlier
+  "GitHub doesn't offer it" phrasing was
+  wrong; what GitHub lacks is must-
+  resolve for plain issue comments, which
+  is why the posting surface (threads,
+  not comments) is the load-bearing
+  choice. GitLab's must-resolve covers
+  MR discussions broadly. The kit's own
+  GitHub setup standard ALREADY requires
+  conversation resolution in its ruleset.
+  (2) The enforcement reader is therefore
+  NOT required for enforcement on a
+  kit-provisioned repo — the ruleset
+  blocks merge on unresolved threads
+  natively. The reader's real residue:
+  signal-vs-ordinary-thread accounting
+  for digests, repos without the ruleset,
+  and signals with no diff line to anchor
+  to (most kit signals carry paths; the
+  anchorless case is a build-time
+  detail). The spike overstated the
+  reader's necessity; corrected.
+  NS-55 ROUTE RULED (2026-12-09): ROUTE 2
+  — PR surfacing via reviewdog as the
+  posting layer, locked in by the owner
+  after the machinery accounting. Shape:
+  reviewdog adopted as a PINNED BINARY
+  only (version + sha256 through the
+  kit's own provisioning; NEVER its
+  GitHub Actions — CVE-2025-30154),
+  invoked with the Reviewer App token so
+  signals post as the Reviewer App, as
+  REVIEW THREADS (the resolvable,
+  ruleset-covered surface — not plain
+  comments). The kit emits its signals in
+  a reviewdog-consumable format (rdjson /
+  SARIF) — that emission plus the
+  invocation is the whole kit-built
+  residue. Enforcement is the platform's:
+  the kit's GitHub ruleset already
+  requires conversation resolution before
+  merge. The enforcement reader is
+  DEMOTED to an optional accounting
+  nicety (signal-thread accounting for
+  digests; unprovisioned repos), not a
+  build requirement. SARIF/code scanning
+  is rejected as the route: paid on
+  private repos, dismissal state
+  platform-locked, and a second platform
+  design on GitLab (Ultimate-gated).
+  GitLab rendering when dec-2 ever
+  promotes: reviewdog's gitlab-mr-
+  discussion reporter + must-resolve —
+  the same human shape. Build lands with
+  the loop-closing round (ns-30 round),
+  not before.
+- [ ] ns-58 · MULTI-HOST / MULTI-HARNESS
+  BEADS (owner design-check question,
+  2026-12-08 late; answered from the two
+  Beads spikes, recorded so the shape is
+  not re-derived later): scenario — devbox
+  sessions on the owner's Mac AND on the
+  home-lab server, plus agents in IDEs
+  (Copilot, Antigravity) that devbox does
+  not supervise, all sharing one project's
+  Beads store. VERDICT: the adopted shape
+  survives it, because recovery is
+  LEASE-based, not supervisor-based. (1)
+  The store syncs over git refs with
+  Dolt cell-level merge — multi-machine is
+  the designed case, not an extension.
+  (2) Each host's supervisor performs the
+  ns-31 duties for ITS OWN sessions only
+  (heartbeat, teardown unclaim, reclaim
+  timer); the reaper is idempotent, so
+  several hosts running it is harmless.
+  (3) IDE agents join via `bd setup
+  <harness>`; they hold no devbox
+  supervisor, so their discipline is the
+  lease itself — an IDE agent that dies
+  stops heartbeating, its claims expire,
+  and any host's reaper reclaims them.
+  That is precisely why the lease design
+  beats a supervisor-only design in the
+  multi-host future. RESIDUAL GAP, named:
+  cross-machine claim VISIBILITY latency —
+  a claim is visible elsewhere only after
+  a dolt push/pull cycle, so two agents on
+  different machines can both see a task as
+  ready inside the gap. Backstops: the
+  claim is atomic, closes are guarded
+  (CAS), and actor identities are
+  run-scoped — worst case is a duplicated
+  effort window, not a double completion.
+  No fencing tokens exist; if a future use
+  needs stronger than this, that is a new
+  spike, not an assumption. NOTHING TO
+  BUILD now; the constraint on today's
+  work is only: never design a step that
+  assumes one host or one supervisor.
+  COMPANION QUESTION (devbox's, forwarded
+  to the devbox chat 2026-12-08 at the
+  owner's request): the current
+  one-review + one-agent devbox concurrency
+  limit vs the multi-project autonomous
+  future (repo-kit + OBS plugin + B&B ops
+  package in parallel) — fundamental or
+  incidental, cost of multi-session, or a
+  queue shape instead. Devbox answers from
+  its own record.
 ## Open decisions
 
 Tracked here until decided; a decision lands as an ADR in `adr/` and is
@@ -4297,28 +5266,1024 @@ removed from this list in the same commit.
   local core and add per-platform provision backends + CI templates
   (GitLab: protected branches/approval rules, CI/CD variables,
   GitLab CI YAML, Pages jobs) — moderate, not a rewrite
-  RUN-3 ADDENDUM (2026-12-09): the
-  squashed PR passed tests (1242/0/2)
-  and gate/gate; this-prs-gate ran all
-  eleven tiers end-to-end for the first
-  time and failed only at typos — 76
-  findings, every one of them the
-  kit's own repo lacking a typos
-  config: legitimate vocabulary
-  (unparseable, certifi), one word
-  split across a line break (since
-  rejoined), and the suite's own
-  deliberate misspelling fixtures.
-  Follow-up #3 adds _typos.toml
-  (extend-words for the vocabulary,
-  extend-exclude for tests/run_tests.sh)
-  — the round shipped a blocking
-  spell-check tier without dogfooding
-  a config for the kit's own repo.
-  Also recorded for a future round:
-  the suite's extend-exclude case is
-  stub-proved only — the real engine,
-  handed the tier's absolute target
-  paths, needs **-prefixed globs to
-  match at all. A real-engine
-  exclusion case is owed.
+  OWNER CONFIRMED UNPROMOTED (2026-12-08
+  late): dec-2 is NOT to become a scoped
+  next step. It stays a future item that
+  must not be picked up automatically by any
+  round. The owner's revisit conditions:
+  (a) the planned core feature set is built,
+  (b) repo-kit has been in real use for a
+  while, (c) possibly other users exist.
+  Builder concurs, on record: building the
+  GitLab backend now would double the
+  surface every still-moving feature must
+  be built against (CI templates, provision,
+  signal rendering ×2); the cheap insurance
+  is the platform-neutral design discipline
+  (signal model, broker shape, identity —
+  ADR-012 already covers GitLab), which
+  keeps the eventual translation a
+  translation.
+  OWNER RAISED AGAIN (2026-12-08 late): asked whether GitLab
+  support is logged as the NEXT STEP — a translation layer for
+  the GitHub-specific CI/permission elements with automatic
+  platform selection by repo host. Answer on record: it is
+  logged HERE, as a curiosity with an explicit do-not-build
+  note, not as a committed next step. Promotion to a logged
+  next step awaits the owner's word. Tonight's ns-55 design
+  note: the signal model (what fires, what dismissal means)
+  should be designed platform-neutral from the start, with
+  per-platform rendering (GitHub: PR comment + check
+  annotations; GitLab: MR discussions + Code Quality report)
+  — so the eventual dec-2 work is a rendering/provision
+  translation, not a redesign.
+- [ ] ns-59 · COVERAGE-GAP DECLINE ABORTS
+  THE GATE IMMEDIATELY (owner-reported
+  2026-12-09, from his own push on the
+  v0.5.1 follow-up): when a coverage-gap
+  prompt ("tool X is not installed —
+  continue anyway? [y/N]") is answered NO,
+  the push is stopped (correct) but the
+  dispatcher keeps running the remaining
+  checks and keeps asking FURTHER gap
+  questions (shellcheck, then lizard, in
+  his run) whose answers are moot — the
+  push is already dead. Owner direction:
+  a decline exits right then and there.
+  Builder analysis, agreed: the current
+  behaviour conflates two different
+  things — check FAILURES should complete
+  the report (show everything in one
+  pass), but a gap DECLINE is an abort
+  instruction from the user, not a
+  finding; honour it immediately. Spec:
+  on decline, print that tool's install
+  next-step (already works — he noted the
+  gitleaks command was given), stop the
+  dispatcher, exit non-zero; no further
+  checks run, no further prompts, and no
+  later gap is recorded as accepted for a
+  push that never happened. Interactive
+  local pushes only — CI never prompts.
+  Optional companion (not required):
+  inventory ALL missing tools up front
+  and prompt once. Slotting: a small
+  dispatcher fix for the next round that
+  touches hooks/pre-push — NOT jammed
+  into the sealed v0.6.0 round (ADR-004
+  round freeze).
+- [ ] ns-60 · OWNER PROPOSAL — REPO-LOCAL
+  ADDITIVE PATTERNS (raised 2026-12-09;
+  proposal, not a ruling): the owner
+  expected patterns to be global rather
+  than sitting inside the pareto-repo-kit
+  directory, and proposed that a project
+  may additionally carry its OWN
+  patterns file for project-specific
+  patterns, with setup auto-adding it to
+  that repo's .gitignore. Builder notes
+  for when it's taken up: the global half
+  already IS the design — discovery
+  defaults to the TOOLING root's
+  patterns-strict.txt + patterns-relaxed
+  .txt (unioned), or $GATE_PATTERNS_FILE
+  (multi-path, os.pathsep-joined); the
+  file in his clone is the tooling
+  checkout's own, gitignored at the
+  tooling repo's .gitignore line 9, and
+  the tier never runs in CI (ADR-003).
+  The repo-local extension is sound ONLY
+  as: personal-mode, additive-only (a
+  repo may add patterns, never remove or
+  weaken the tooling set), setup-managed
+  gitignore entry. Agent mode must never
+  read patterns from the repo being
+  judged (ADR-001; same class as the
+  v0.6.0 typos-config bug).
+  OWNER PUSHBACK + BUILDER CORRECTION
+  (2026-12-09): the personal-mode-only
+  restriction was WRONG, owner is right.
+  Additive-only is monotonic: the union
+  of supervisor patterns + repo patterns
+  can only flag MORE, never less — the
+  repo is not supplying the patterns it
+  is judged by, it is adding to them
+  (his case: an agent that catches a
+  near-miss secret class mid-task should
+  be able to add the pattern). The
+  typos-config bug was the opposite
+  direction (repo config WEAKENING a
+  check by blessing content). Constraints
+  that keep additive sound in BOTH modes:
+  (1) union semantics — no removal, no
+  override; (2) supervisor/tooling files
+  load FIRST — gate_common dedups by
+  text with first-file-wins identity, so
+  a repo file can never re-declare a
+  supervisor pattern into a weaker tier;
+  (3) loader stays fail-closed on
+  malformed patterns. Residual risk is
+  over-blocking / a pathological regex
+  (DoS against the agent's own push),
+  which fails loudly — not a gate-
+  integrity hole. Personal-mode-only is
+  struck from the proposal.
+  TOOLING-CHECKOUT DRIFT (owner-reported
+  2026-12-09): his Mac setup has drifted
+  from the 2026-12-03 decision — working
+  clone (~/projects/pareto-repo-kit) for
+  development, consumed copy
+  (~/dev-tools/repo-tooling) as THE
+  tooling checkout at a known-good
+  released tag, never developed in. His
+  dev-tools copy is a stale Dec 3 clone,
+  and his hooks/patterns effectively run
+  from the working clone — the exact
+  self-judging arrangement the design
+  forbids (cf. the branch-push spike's
+  devbox condition: tooling pinned to a
+  release, never the branch under
+  construction). Fix sequence (owner
+  ops, natural moment = right after the
+  v0.5.1 tag lands): pull dev-tools copy
+  to the release tag; run repo-kit env +
+  setup FROM the dev-tools copy so hooks
+  point there; move the pattern files to
+  the dev-tools tooling root. Also found:
+  the patterns.txt in his working clone
+  is very likely INERT — the current
+  gate code has no reference to that
+  filename; discovery reads patterns-
+  strict.txt + patterns-relaxed.txt at
+  the tooling root. Safety nets that
+  held meanwhile: personal mode warns
+  rather than silently passing, and CI's
+  gate/gate runs released tooling, so no
+  merge decision ever rested on his
+  in-development local gate. Also
+  clarified to the owner: install/
+  inside pareto-repo-kit is the product's
+  SOURCE (the CLI ships from that repo);
+  setup never copies install/, tools/ or
+  hooks/ into adopting repos — per-repo
+  state is the hook shims, repo-kit.toml,
+  workflow files, .coderabbit.yaml;
+  per-machine state is the one tooling
+  checkout + repo-kit env provisioning.
+  His "install once globally, config per
+  repo" model is the existing
+  architecture.
+- [ ] ns-61 · DEPLOYMENT MODEL — OWNER-
+  REPORTED FROM LIVE USE (2026-12-09,
+  design item; his three complaints are
+  one root: the deployment model is
+  "clone the dev repo and improvise,"
+  not a designed install):
+  (a) FRONT DOOR INCOMPLETE: `repo-kit
+  setup` does not include `repo-kit env`
+  provisioning — he learned at his first
+  push, via coverage-gap prompts, that a
+  second command was required. This
+  contradicts the ns-42 front-door ruling
+  (setup = the full door, zero-to-ready)
+  and the standing standard that a step
+  the user must remember is a design
+  defect. Fix direction: setup runs (or
+  defaults to) env provisioning as part
+  of the door.
+  (b) ARTIFACT / STATE SEPARATION: user
+  state (pattern files, provisioned
+  tools) must not live inside the
+  versioned tooling checkout — updating
+  the checkout must never touch user
+  state, and a re-clone must not wipe
+  it. Direction: a state home outside
+  the checkout (GATE_PATTERNS_FILE
+  already permits pointing discovery
+  anywhere; the default location is the
+  design change). Interim state lives at
+  the dev-tools tooling root, as today.
+  (c) SLIM DEPLOYMENT ARTIFACT: the
+  consumed copy needs only install/,
+  tools/, hooks/, templates/ — not
+  PLAN.md, CONTRIBUTING.md, tests/, dev
+  resources. Direction: a release
+  distribution (artifact/installer) for
+  the consumed side, vs a full clone for
+  the development side.
+  (d) DASHBOARD ENABLEMENT: the
+  dashboard workflow renders the repo's
+  public status dashboard and deploys
+  to GitHub Pages, but REQUIRES a manual
+  Settings -> Pages -> Source = GitHub
+  Actions toggle — he ran merges with
+  the workflow firing and no dashboard
+  anywhere. If a user enables the
+  dashboard, setup's hosted section
+  should set the Pages source via API
+  and surface the resulting URL (repo
+  About website field / README link —
+  GitHub's repo-page menu itself is not
+  editable). Manual enablement steps are
+  the same defect class as (a).
+  RELEASE STATE (2026-12-09): v0.5.1
+  MERGED, all gates green. Final CI
+  evidence filed in staging
+  review/packets/v051-final-*.txt —
+  tests 825 passed / 0 failed / 2
+  skipped (expected 824; the +1 is the
+  follow-up patch's own new assertion).
+  finish-release (tag re-point) pending
+  the owner's stash dance around his
+  uncommitted setup writes. The v0.6.0
+  patch may now be cut against the
+  merged tree.
+  UPDATE (2026-12-09, later): v0.5.1
+  release FINISHED — the owner forced
+  the tag update through the gate's
+  coverage-gap confirmations; the tag
+  now points at the merge commit. Also
+  discovered in the process: the setup
+  writes (.coderabbit.yaml, the
+  CodeRabbit setup doc, the .gitignore
+  modification) had landed ON main at
+  some point in the branch shuffle, so
+  the adoption change effectively
+  arrived via the side door rather than
+  as its own judged commit — repo state
+  now, cleanup only if his setup choices
+  weren't final. ns-61(d) feasibility
+  CONFIRMED same day: the Pages source
+  toggle is API-settable (POST
+  /repos/{owner}/{repo}/pages with
+  build_type=workflow; PUT to change an
+  existing source), and the About
+  homepage is API-settable (gh repo edit
+  --homepage). Setup's hosted section
+  can therefore do both; no manual
+  settings step needs to survive into
+  the design.
+  CORRECTION (2026-12-09, owner): Pages
+  was ALREADY set to GitHub Actions and
+  the dashboard already existed — the
+  builder's "manual toggle never
+  flipped" diagnosis was wrong. The real
+  defect is SURFACING: the dashboard's
+  URL appeared nowhere — not printed at
+  setup end, not in the repo About
+  field, not in the README — so a
+  working feature was undiscoverable.
+  Same class as ns-55's principle: what
+  needs the human must reach the human
+  where they are. Owner set the About
+  homepage himself (done).
+- [ ] ns-62 · NEXT ROUND = DEPLOYMENT
+  FIXES (owner-proposed 2026-12-09,
+  builder concurs): a small round of
+  the defects today's live use exposed.
+  Contents:
+  (1) ns-59 — coverage-gap decline
+      aborts the gate immediately.
+  (2) ns-61(a) — `repo-kit env`
+      provisioning INSIDE `repo-kit
+      setup` (front door completes;
+      promoted from design item to
+      next-round fix at owner's word).
+  (3) Dashboard surfacing in setup's
+      hosted phase (phase 2): when the
+      dashboard is enabled, setup flips
+      the Pages source to GitHub Actions
+      (API, build_type=workflow); sets
+      the repo About homepage to the
+      dashboard URL ONLY IF the field is
+      currently empty — never overwrite
+      an existing website (owner rule);
+      adds the dashboard link at the top
+      of the README; and PRINTS the
+      dashboard URL at setup end. The
+      pareto-repo-kit README link itself
+      rides this round (owner declined a
+      branch just for it — main is
+      protected).
+  (4) Candidate rider, owner's call:
+      ns-60 additive repo-local patterns
+      (design settled 2026-12-09).
+  EXCLUDED, stays design-level: ns-61(b)
+  artifact/state separation and ns-61(c)
+  slim deployment artifact — a redesign,
+  not fixes; this round stays small.
+  SEQUENCING (cadence): v0.6.0 is the
+  one round in flight beyond the last
+  merged release; the deployment round
+  is scoped now, BUILT after v0.6.0
+  merges — v0.6.1 if it stays
+  patch-sized.
+  AMENDMENT (2026-12-09, owner live
+  test): ns-62 item (2) as logged is
+  INSUFFICIENT. `repo-kit env` is
+  report-only BY DESIGN — its own
+  registered summary: "report the
+  tooling checkout's mode and whether
+  the external tools the checks call are
+  installed"; state line: "none — env
+  only reports." It was built for
+  dev-container entrypoints, where the
+  image bakes the binaries in at build.
+  On a workstation NOTHING in the kit
+  installs the tools: CI installs pinned
+  copies in-workflow, the gate prints
+  per-tool install next-steps, and the
+  human is left to install 8+ tools by
+  hand — the manual-step failure in its
+  purest form, and the owner's
+  expectation ("env installs the
+  dependencies") is the reasonable one.
+  Item (2) therefore becomes: BUILD A
+  REAL PROVISIONER — an explicit install
+  action that fetches the pinned,
+  sha256-verified binaries (the exact
+  pins CI uses) into the tooling/state
+  area, and have setup run it. This
+  does not breach ADR-002: the gate
+  never downloads at run time;
+  provisioning is a separate explicit
+  act, precisely what CI's install steps
+  already do. env remains the reporter —
+  the provisioner's end-state is
+  verified against env's own checklist
+  (the ENV_TOOLS coverage the v0.6.0
+  review enforced).
+  RATIFIED (2026-12-09): the deployment
+  fixes ship as v0.6.1 (after v0.6.0
+  merges; scope as logged in ns-62 +
+  the provisioner amendment). Owner's
+  acceptance test, his own plan: once
+  v0.6.1 lands he re-runs setup cold and
+  judges whether it works as intended —
+  zero-to-ready with no extra commands
+  and no surprises at first push. The
+  round's proof is that cold re-run, not
+  the suite alone.
+  PATCH DELIVERED (2026-12-09): the
+  v0.6.0 patch is cut and in the owner's
+  hands with its runbook
+  (~/workspace/your_files/repo-kit-v060
+  .patch, 292,683 bytes, sha256
+  7f45cb0c…; APPLY-v060.md). Method:
+  synthetic base = round base 6910895
+  with PLAN.md and tests/run_tests.sh
+  replaced by the owner's actual merged
+  versions (byte-verified blobs), diffed
+  to round head c1bca83, codebase map
+  excluded (the PR bot regenerates it).
+  Verified: applies cleanly to a
+  reconstruction of his merged tree and
+  the result is identical to the round
+  tree on every patched path; check_pins
+  passes. Awaits his apply + PR.
+- [ ] ns-63 · MAP WRITE-BACK TIMING
+  (owner-raised 2026-12-09 from live
+  use): the map-refresh bot commits to
+  the PR branch after every CI run, so
+  the owner's next push minutes later is
+  rejected as out of sync — on every PR,
+  for every repo-kit user. Not a bot
+  bug: the known tax of "a bot writes to
+  a branch humans also push to."
+  Mainstream arrangements avoid exactly
+  that shape: the bot owns the branch
+  outright (Dependabot/Renovate), or CI
+  is verify-only and generation happens
+  locally before push (Kubernetes
+  codegen), or write-back lands
+  post-merge where the natural sync
+  point is. pre-commit.ci is the popular
+  exception and its users do learn the
+  pull-the-autofix-commits ritual — the
+  outcome the owner is questioning.
+  OPTIONS: (a) status quo (ADR-010
+  write-back on PR branches); (b)
+  POST-MERGE-ONLY refresh — bot commits
+  the refreshed map to main after merge;
+  the branch never diverges; the map is
+  stale during PR review (a generated
+  file's diff is not reviewed anyway);
+  side-benefit already on record from
+  the branch-push spike: the write token
+  leaves PR-triggered runs entirely;
+  (c) verify-only in CI + local
+  regeneration (shifts work to push
+  time); (d) don't commit the map at all
+  (dashboard-only; loses the in-repo
+  artifact ADR-010 wanted); (e) lesser
+  refinement of (a): skip the bot commit
+  when only the describes-commit line
+  would change (structure unchanged).
+  BUILDER RECOMMENDATION: (b). The
+  map's consumers — review, digest,
+  dashboard — all read it at main state;
+  the freshness that matters is "main's
+  map describes main," which (b)
+  guarantees minutes after every merge.
+  Needs a companion disposition change:
+  in-PR map staleness becomes a warning,
+  never a freshness failure. Amends
+  ADR-010's trigger, not its principle.
+  Candidate for the v0.6.1 deployment
+  round with the owner's word; not
+  silently added to ns-62.
+  RULED (2026-12-09): owner likes and
+  adopts post-merge-only write-back as
+  the direction. MECHANISM CONSTRAINT
+  found the same day (builder, from the
+  record): it does NOT work with today's
+  GITHUB_TOKEN — the branch-push spike
+  verified the actions actor is not a
+  bypass actor on his Variant B ruleset,
+  so a direct bot push to protected main
+  is rejected like anyone else's. Making
+  it real requires the bot identity in
+  the ruleset bypass list — naturally
+  the kit's own GitHub App (ADR-012),
+  contents-write only, its refresh
+  workflow pinned from the tooling repo;
+  GitHub cannot scope a bypass by path,
+  so the map-only discipline is by
+  workflow construction, and Variant B
+  gains one named exception: "no direct
+  pushes to main except the map bot."
+  That trade is the owner's to accept
+  when the App lands. SHORTCUT KILLED
+  on inspection: refreshing on PR
+  approval dies on stale-review
+  dismissal — the bot's refresh commit
+  would dismiss the very approval that
+  triggered it. Bypass-free alternative
+  is publish-don't-commit (map rendered
+  into the dashboard site; retires the
+  in-repo artifact ADR-010 chose and
+  re-homes the freshness check) —
+  bigger than it looks. SEQUENCING:
+  direction ruled now; mechanism lands
+  with the ADR-012 App in the loop
+  round; v0.6.1 leaves map timing alone
+  rather than half-fixing it.
+- [ ] ns-64 · DASHBOARD REDESIGN —
+  SUMMARIZED, CAPPED, BLUF-FIRST
+  (owner-directed 2026-12-09 after
+  viewing the live dashboard; LOGGED AS
+  A NEXT STEP, not a fix-now): the
+  dashboard renders PLAN next-steps
+  verbatim — ns-21 fills a page, ns-29
+  runs multiple pages of scrolling. It
+  was built exactly as specified; the
+  specification is what changes. Owner
+  directions, in his words' substance:
+  (1) CORRECTED BY OWNER (2026-12-09,
+  same day): his message first stood by
+  listing ALL next steps, then REVISED
+  itself on seeing the length — the cap
+  in (3) SUPERSEDES the all-listed
+  stance as the dashboard's display
+  rule. The builder's first summary
+  wrongly carried both as coexisting
+  points. PLAN.md stays the canonical
+  full text; the dashboard does not
+  list everything.
+  (2) The dashboard needs a BLUF layer
+  on top: each next step shown as a
+  plain-language summary of a couple of
+  lines, title bolded, possibly
+  structured fields (what it touches,
+  what it adds) — format to be designed,
+  not dictated here.
+  (3) Cap the next-steps shown (his
+  range: the next 3–4, up to 10 open),
+  summarized, with a link to PLAN.md
+  for the complete list and full
+  context. The NUMBER is a deliberate
+  estimate, chosen to roughly capture
+  the next round of development —
+  knowingly imperfect: sometimes too
+  many, sometimes too few, sometimes
+  items that land in a different round.
+  That imprecision is accepted, not a
+  defect to engineer away.
+  (4) CAP EVERY SECTION's box height;
+  overflow scrolls INSIDE the box,
+  never stretches the page. (He
+  considered moving open decisions
+  above decision records and rejected
+  his own idea in the same breath:
+  another project carries ~76–100+
+  ADRs, so reordering by today's sizes
+  is wrong — capping is the fix, not
+  order.)
+  (5) Recent activity moves closer to
+  the top (owner's lean). SECTION ORDER
+  overall is NOT settled by the owner:
+  his provisional lean is keep-as-is,
+  but the final call is explicitly
+  delegated to the design persona and
+  the data-presentation analyst when
+  the work is scheduled (corrected
+  2026-12-09 — the first summary
+  recorded "order unchanged" as a
+  direction; it is an open question
+  with an owner lean).
+  (6) METHOD: a design persona and a
+  data-presentation analyst persona
+  (presenting data to decision makers)
+  review the dashboard before/with the
+  redesign — a judgment-panel task when
+  scheduled. Their remit includes the
+  section order (see (5)).
+  Builder note: this is the dashboard
+  catching up to the owner's 2026-12-01
+  human-review design — the dashboard
+  was always supposed to carry a
+  generated BLUF/summary layer (agent-
+  generated, explicitly untrusted,
+  rendered at render time, never stored
+  as state) over the canonical records.
+  The raw-verbatim render predates that
+  ruling being applied here. Renderer
+  lives in tools/render_dashboard.py;
+  the summary layer is a generation
+  step at render time over PLAN/ADR
+  text, with the full text one click
+  away.
+  CI DIAGNOSIS (2026-12-09, v0.6.0 PR):
+  gate/gate PASSED; this-prs-gate and
+  tests FAILED; map-refresh job hung
+  with all steps complete (log ends at
+  runner cleanup) — owner advised to
+  cancel it; one occurrence, noted.
+  Tests: 1206 passed / 29 failed / 4
+  skipped, ALL 29 one cause — the round
+  added the new engines' install steps
+  to this-prs-gate but NOT to the tests
+  job; typos' scan set is every text
+  file, so every fixture push hit a
+  missing-engine coverage gap with no
+  terminal and failed closed. Reproduced
+  locally by invoking the dispatcher
+  directly (identical stamp/verdict).
+  Product code behaved as designed; CI
+  provisioning omission — the v0.5.1
+  harness class, one level up.
+  this-prs-gate: ShellCheck parsed a
+  prose comment at tests/run_tests.sh:
+  3239 ("# shellcheck: findings...") as
+  a directive — SC1073. Follow-up patch
+  delivered + verified (installs the
+  three engines in the tests job;
+  rewords the comment); expected after:
+  tests 1235 / 0 / 4.
+- [ ] ns-65 · CI TIMEOUT INVARIANT
+  (owner-raised 2026-12-09 after the
+  map-refresh hang): his research is
+  accurate — GitHub's default job
+  timeout is 360 min, cancellation is
+  unavailable during runner allocation
+  and during teardown/finishing, and
+  timeout-minutes is the lever. STATE
+  TODAY (verified in the round tree):
+  every kit job already carries
+  timeout-minutes: 15 — gate, tests,
+  this-prs-gate, map-refresh (template
+  AND self-gate), dashboard; caller jobs
+  inherit the reusable workflows' job
+  timeouts. The 43-minute hang happened
+  ANYWAY because timeout-minutes counts
+  execution time, and his job's steps
+  had COMPLETED — the stall was in the
+  teardown/reporting phase (log ends at
+  "Cleaning up orphan processes"), the
+  phase neither cancel nor the timeout
+  reliably governs. Lowering the numbers
+  is therefore not the fix for what he
+  hit. The durable item for v0.6.1: a
+  mechanical check (check_pins-style)
+  that FAILS if any job in the kit's
+  workflows or templates lacks an
+  explicit timeout-minutes — an
+  invariant, not a one-time edit — so
+  no future job ships unbounded.
+  Comfort already in the design: the
+  map-refresh job is never a required
+  check and never feeds the stamp, so a
+  hung refresh cannot block a merge.
+- [ ] ns-66 · BOT WRITE-BACK RE-TRIGGERS CI
+  (owner-reported 2026-12-09): every PR
+  push produces TWIN workflow runs —
+  one for the owner's synchronize, one
+  for the map-refresh bot's write-back
+  synchronize (actors in his run list:
+  ultimaventures vs github-actions[bot]);
+  the bot's Gate run parks in "Action
+  required" (GitHub holds bot-triggered
+  runs for approval), and CodeQL twins
+  the same way. Started when write-back
+  landed (ns-29 era) — matches his "a
+  few rounds ago". Interim fix, small:
+  the refresh commit message gains
+  [skip ci], so the bot's push fires no
+  runs at all (kills the twins and the
+  approval noise; does NOT fix the
+  branch-divergence tax). Structural
+  fix is ns-63 (post-merge write-back,
+  ruled; lands with the App). [skip ci]
+  is a v0.6.1 candidate — owner's call.
+  RUN-2 ADDENDUM (v0.6.0 PR, diagnosed
+  2026-12-09): follow-up #1's workflow
+  half landed (tests 1206/29/4 →
+  1235/7/2) but its comment reword did
+  NOT reach the branch (run-2 log still
+  flags the original line 3239) —
+  re-delivered in follow-up #2 with a
+  grep-verify step. The 7 remaining
+  failures: (a) ONE hadolint case — the
+  fixture Dockerfile's "MAINTAINER
+  t@example.test" matches the fixture
+  tooling's relaxed pattern #2, so the
+  patterns tier blocks every full push
+  of that fixture; the tier-disabled
+  case could never pass as written
+  (reproduced locally; the gate report
+  names the pattern hit). Fixture fix:
+  MAINTAINER docker-team. (b) SIX
+  defaults prompt cases — the gate's
+  terminal helper returns no-tty when
+  GITHUB_ACTIONS is in the environment
+  (by design for real CI), and the
+  suite's pty pushes inherit the
+  variable from the runner, so the
+  simulated local push never asks
+  (reproduced locally both ways; the
+  v0.5.1 passes of these cases on the
+  same code remain unexplained — the
+  fix makes the cases hermetic, which
+  is the suite's own rule). Harness
+  fix: push_pty scrubs GITHUB_ACTIONS,
+  the same scrub the ci_checks cases
+  already apply per-case. Follow-up #2
+  delivered 2026-12-09 (one file,
+  tests/run_tests.sh, 1,719 bytes);
+  expected: tests 1242/0/2, gate green;
+  tiers past shellcheck in this-prs-
+  gate run over the round's content
+  for the first time on the next run.
+  CORRECTION (same evening): the reword
+  WAS already committed on v060-round —
+  the owner's grep found no original
+  line and his tree was clean for that
+  file; the run-2 zip predates the
+  reword commit (two pushes, not one).
+  Follow-up #2 re-cut to the two test
+  fixes only (1,199 bytes), verified
+  against a reconstruction of the
+  branch as it stands. The builder's
+  "never landed" claim in the first
+  version of the note was wrong; the
+  working-tree-vs-commits distinction
+  still explains the shape, one level
+  up: the zipped run and the branch
+  head were different commits.
+  SECOND CORRECTION (same evening, the
+  real mechanism): range tiers grade
+  EVERY DISTINCT BLOB in the range
+  (check_blobs.range_blobs — every
+  commit, deduped by blob), not the
+  tip tree. Follow-up #1's reword added
+  a clean blob but the round commit's
+  original blob remains in the PR range
+  and fails SC1073 on every run — run
+  2's log even shows run_tests.sh
+  linted twice (old blob flagged, new
+  blob clean). Stacked fix commits can
+  NEVER cure a range-graded bad blob;
+  the branch must be squashed/rewritten
+  so the bad version leaves the range.
+  Owner instructed: apply follow-up #2,
+  reset --soft to origin/main, one
+  round commit, re-tag, force-with-
+  lease. STANDING LESSON for future
+  rounds: a mid-range fix that must
+  ERASE a blob (lint-fatal content,
+  pattern hits, secrets) requires
+  history rewrite before merge, not a
+  follow-up commit — and reviewer/
+  builder diagnosis must check WHICH
+  blob a range tier flagged before
+  concluding a fix "didn't land".
+  LIVE-USE ADDENDUM (2026-12-09, the
+  v0.6.0 tag push): the owner's local
+  gate blocked his tag force-push —
+  (a) most engines unprovisioned on
+  his Mac (ns-61, as scoped); (b) the
+  SHELLCHECK tier's gap prompt did not
+  register his typed "y" while the
+  identical prompts for gitleaks,
+  jscpd, lizard, opengrep and typos
+  all confirmed — the tier then
+  recorded FAILED (unconfirmed gap)
+  rather than skipped. ns-59 family:
+  the per-tier gap-prompt paths are
+  not behaviourally identical (the
+  shellcheck wrapper invokes the
+  helper as a subprocess on the
+  hook's stdin; others differ) —
+  v0.6.1's abort-on-decline work must
+  also unify how answers are read.
+  (c) Cosmetic: the stamp/verdicts
+  record the three new tiers by script
+  name (90-sast.sh etc.) instead of
+  canonical name on the local push
+  path. (d) There is no uninstall
+  command — removal is manual (hook
+  shims out); owner asked directly.
+  Deployment-round material, all of it.
+ns-67 — Gate terminal output redesign
+  (owner, 2026-12-09, from live use):
+  the pre-push gate prints too much,
+  not readably. Direction: the full
+  report/log belongs in a FILE the
+  user can open afterwards; the
+  terminal shows a short, readable
+  summary — what ran, what failed,
+  what needs them — and where the
+  full log lives. Same treatment as
+  ns-64: a design persona and a
+  data-presentation analyst review
+  the output before/with the build.
+  Cut anything the terminal does not
+  need; nothing decision-relevant is
+  lost because the file carries it.
+ns-68 — Bulk findings at adoption:
+  grouped disposition, not auto-fix
+  (owner-raised 2026-12-09, from the
+  run-3 typos experience). Problem:
+  ns-52's whole-repo scan on an old
+  repo will surface hundreds of
+  findings; nobody triages them one
+  by one, but blanket auto-fix is
+  unsafe for spell-check class tiers —
+  the typos engine's own -w would
+  have "corrected" unparseable (a
+  legitimate word, single dictionary
+  candidate) and the planted
+  misspelling inside the suite's
+  fixtures (breaking the
+  tests that plant it). Dictionary-
+  unambiguous is not intent-safe.
+  Shape recorded: (1) findings are
+  presented GROUPED (by token / rule
+  / path class) — run 3's 76 findings
+  were ~6 decisions; (2) per-group
+  disposition: fix, bless (config),
+  exclude, or baseline; (3) the
+  ns-52 baseline is the bulk
+  mechanism — the past is one
+  decision, the gate judges new
+  findings after it; (4) auto-fix is
+  never a gate behaviour — it is a
+  separate explicit action producing
+  ONE reviewable diff, and only for
+  fix classes a tool itself certifies
+  behaviour-preserving (ruff safe
+  fixes, clippy MachineApplicable;
+  formatters are total-per-file and
+  semantics-preserving by contract,
+  but unselective). Spell-check never
+  auto-fixes. Lands with ns-52's
+  design round; a per-tool fix-safety
+  spike for the defaults pack is the
+  prep if the owner wants it.
+ns-69 — Finding disposition is a
+  product surface, not homework
+  (owner, 2026-12-09). The run-3 fix
+  was agent-executed triage: bless
+  two words, exclude one file, rejoin
+  one split word. A non-agentic user
+  facing the same report today gets
+  findings and NO remedy — they would
+  have to hand-write _typos.toml,
+  including the **-glob form the
+  builder only found by testing the
+  real engine twice. Owner's worry,
+  endorsed: a gate whose findings
+  need an agent to dispose of them
+  creates work for everyone else.
+  Shape: (1) every tier's report ends
+  with the disposition menu for its
+  own findings — the exact action
+  per finding class, in the report;
+  (2) interactive pushes offer
+  GROUPED disposition (ns-68) and
+  the TOOL writes the config — the
+  user decides, never transcribes;
+  (3) CI (no terminal) prints the
+  ready-to-commit config snippet;
+  (4) a machine-level personal
+  dictionary (tooling/state level,
+  personal mode) so blessing a word
+  once can apply across a user's
+  repos, with repo config adding on
+  top — today per-repo config is the
+  only level that exists in personal
+  mode. Principle: a finding without
+  a one-step remedy is unfinished
+  work. Cluster with ns-52/ns-68
+  (adoption UX) and ns-67 (output).
+  ns-69 ADDENDUM (owner feedback,
+  2026-12-09) — logged as an OPEN
+  DECISION, explicitly NOT a next
+  step and not a ruling:
+  (a) The one-step-remedy principle
+  is a GUARDRAIL, not a
+  non-negotiable gate; exceptions
+  are expected.
+  (b) Owner's concern: disposition
+  machinery for all eleven checks
+  could get out of control, and even
+  grouped dispositions could become
+  a 25-question interrogation after
+  every run. The workflow shape
+  needs more research and shaping
+  before any build.
+  (c) Owner's floated mitigation
+  (idea, not decision): setup asks
+  whether the user will have an
+  agent reviewing findings and
+  helping apply fixes (and whether
+  they use devbox); agent-assisted
+  users get everything recommended
+  on; non-agent users get the
+  high-volume, case-by-case-triage
+  checks recommended OFF or down —
+  the ones whose findings are dense
+  and whose quality payoff does not
+  justify human triage (his examples
+  of the type: spell-check, mutation
+  testing — explicitly not a ruling
+  on those two). Rationale: an agent
+  is a phenomenal triager of a
+  76-finding report; a human is not.
+  Builder feedback given in chat the
+  same evening (advisory middle
+  state, persistence bounding the
+  question count, blocking-requires-
+  remedy-or-stakes formulation) is
+  discussion, not record — the
+  decision stays open pending the
+  shaping work.
+  ns-67/ns-69 ADDENDUM (owner,
+  2026-12-09): advisory output
+  discipline. Owner endorses the
+  spell-check default split by
+  surface (docs blocking, code
+  advisory) as a design direction
+  for the shaping work. His
+  correction to the advisory
+  recommendation: advisory findings
+  printed in full in the terminal
+  train the user to skim and ignore
+  EVERYTHING the gate prints — his
+  own behaviour over the last few
+  pushes: check the bottom line
+  (did the push succeed?), ignore
+  the rest, even while the patterns
+  scan was really running. Noise
+  doesn't just waste attention, it
+  devalues the tiers that matter.
+  Direction for the ns-67 redesign:
+  advisory checks print a SINGLE-
+  LINE terminal summary (finding
+  count, severity split where the
+  tier has one) with the full
+  findings in the report file; the
+  terminal is reserved for blockers
+  and decisions. Design/data-
+  presentation review covers this
+  with the rest of ns-67.
+  ns-66 CORRECTION (owner, live at
+  the v0.6.0 merge, 2026-12-09): the
+  bot-triggered twin Gate run DOES
+  block merge. The builder's earlier
+  claim ("not a required check,
+  cannot block") was wrong. The
+  mechanism: the map bot's write-back
+  commit moves the PR head, so the
+  bot-triggered run is the required
+  gate/gate check FOR THE HEAD
+  COMMIT — and it sits in "Action
+  required", so GitHub refused the
+  merge (no override available)
+  until the owner approved the run.
+  Consequences: the [skip ci] interim
+  is not noise reduction, it is a
+  merge-unblock, and its priority
+  rises accordingly; ns-63 (post-
+  merge write-back) remains the
+  structural cure. Verify the
+  skipped-run required-check
+  semantics before relying on
+  [skip ci] (checked 2026-12-09 —
+  see the same evening's chat).
+  RELEASE-NIGHT NOTES (2026-12-09,
+  v0.6.0 close-out): (1) finish-
+  release.sh reads VERSION BEFORE
+  its own pull — on a stale main it
+  refused against the WRONG version
+  (named v0.5.1 while merging
+  v0.6.0). The guard worked; the
+  message misleads. v0.6.1 candidate:
+  pull first, then read VERSION.
+  (2) The pre-merge tag must sit on
+  the FINAL branch head: follow-up
+  #3 landed after the last re-tag,
+  so the tagged tree lagged the
+  merged tree by exactly #3 (plus
+  any bot map refresh) and finish-
+  release rightly refused. Runbook
+  discipline: any post-tag commit —
+  fix or bot — means re-tag before
+  merge. (3) The tooling repo's own
+  .gitignore carries the committed
+  managed block (dogfood state);
+  running uninstall in the dev clone
+  strips it and leaves a permanent
+  dirty tree against main. The dev
+  clone is the factory, not a
+  customer: do not setup/uninstall
+  against it.
+  v0.6.0 RELEASED (2026-12-09):
+  PR #10 squash-merged as a87baf7,
+  finish-release re-pointed the
+  v0.6.0 tag at the merge commit
+  after the explained-difference
+  re-tag (follow-up #3 + bot map).
+  The round is closed; v0.6.1
+  (deployment fixes, ns-62) is
+  unblocked and waits on the
+  owner's word to build.
+  ns-62 FINAL SCOPE (audited against
+  the owner's existing-state filter,
+  2026-12-09 evening — only things
+  broken in the CURRENT product, no
+  future-state design work):
+  1. ns-59 coverage-gap decline
+     aborts the gate immediately.
+  2. Gap-answer reading unified
+     across tiers (today's shellcheck
+     prompt flake: its wrapper invokes
+     the helper on the hook's stdin
+     while other tiers read the
+     terminal — same question, same
+     behaviour, every tier).
+  3. Real provisioner run by setup;
+     env verifies (ns-62 item 2,
+     unchanged).
+  4. Dashboard surfacing in setup's
+     hosted phase (ns-62 item 3,
+     unchanged).
+  5. finish-release.sh: pull BEFORE
+     reading VERSION (tonight's
+     misleading v0.5.1 refusal).
+  6. RELEASING.md: re-tag discipline
+     — the tag sits on the FINAL
+     branch head; any post-tag commit
+     (fix or bot) means re-tag
+     before merge.
+  7. Stamp/verdicts use canonical
+     check names for the three new
+     tiers on the local push path
+     (tonight they printed as
+     90-sast.sh / 91-hadolint.sh /
+     92-typos.sh).
+  EXCLUDED by the filter, with
+  reasons: the bot merge-block
+  (structural fix is ns-63, gated
+  on the ADR-012 App; the [skip ci]
+  interim is UNVERIFIED and may
+  leave the required check
+  unreported — builder's call,
+  delegated by the owner: it stays
+  out until the two-minute live
+  test settles it); ns-65 timeout
+  invariant (hardening, nothing
+  broke); ns-60 repo-local patterns
+  (feature); ns-67/68/69 output and
+  disposition design (shaping
+  stage); ns-61(b)/(c) state
+  separation and slim artifact
+  (design-level, as ruled).
+  BLOCKING DECISIONS: none. The
+  provisioner's install location is
+  a builder's call (least-surprise
+  default, reported in the ledger),
+  not an owner gate. Owner
+  authorized the full test-writer
+  -> builder -> clean-room reviewer
+  loop to run overnight, 2026-12-09.

@@ -16,13 +16,17 @@ import argparse
 import base64
 import datetime
 import getpass
+import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 
 # The gate's shared plumbing lives in tools/gate_common.py — this
@@ -200,6 +204,63 @@ def _ask_list(prompt):
     if raw is None:
         return None
     return [v.strip() for v in raw.split(",") if v.strip()]
+
+
+def _confirm_tool_install():
+    """Ask once, on /dev/tty, whether setup may download and
+    install the missing gate tools (v0.6.1 review, Minor 4 —
+    owner ruling: interactive setup confirms before
+    provisioning; default YES). The tty channel and the
+    re-ask rule mirror tools/coverage_gap.py: the prompt and
+    any re-ask are written to the tty itself, an unrecognized
+    line is not an answer and is re-asked, and only a
+    recognized token ends the question. Returns True only on
+    an affirmative answer (empty line, y, yes). EOF, a read
+    error, no usable tty, or GitHub Actions all return False:
+    software is never installed without an affirmative answer
+    from the person at the keyboard. No deadline — unlike the
+    pre-push gap prompt, setup is a person-paced door and its
+    other questions (_ask) wait indefinitely too."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return False
+    try:
+        tty = open("/dev/tty", "r+b", buffering=0)
+    except OSError:
+        return False
+    try:
+        try:
+            if os.tcgetpgrp(tty.fileno()) != os.getpgrp():
+                return False
+        except OSError:
+            pass  # no tcgetpgrp on this platform: proceed
+        prompt = "Install the missing gate tools now? [Y/n] "
+        while True:
+            tty.write(prompt.encode("utf-8"))
+            # Byte-at-a-time, like coverage_gap.py: a buffered
+            # readline could swallow typeahead meant for the
+            # door's later questions.
+            raw = bytearray()
+            while not raw.endswith(b"\n"):
+                chunk = os.read(tty.fileno(), 1)
+                if not chunk:
+                    break
+                raw.extend(chunk)
+            if not raw:
+                return False  # EOF: no affirmative answer
+            token = raw.decode("utf-8", "replace") \
+                .strip().lower()
+            if token in ("", "y", "yes"):
+                return True
+            if token in ("n", "no"):
+                return False
+            prompt = ("answer y or n — that line was not a "
+                      "recognized answer; please answer y or "
+                      "n. Install the missing gate tools "
+                      "now? [Y/n] ")
+    except OSError:
+        return False
+    finally:
+        tty.close()
 
 
 def _tier_for_path_fallback(path):
@@ -624,6 +685,91 @@ def _cmd_setup_door(tooling, args):
                 f"{pattern_path} — skipped (person answers "
                 "are never re-asked; edit that file, or "
                 "re-run with --force to replace it)")
+        # Tool provisioning (v0.6.1, person scope): when gate
+        # tools are missing, offer the one-step remedy HERE.
+        # A person at the keyboard (interactive) is ASKED once,
+        # default yes, before anything is downloaded (review
+        # Minor 4, owner ruling) — including on a fully cold
+        # machine, since consent to install is the point.
+        # Scripted runs keep the established split: EVERY gate
+        # tool missing (a fresh machine, where a scripted first
+        # setup is exactly when provisioning matters) provisions
+        # unasked; partially provisioned names the remedy in
+        # the closing notes instead of downloading unasked.
+        # --no-tools opts out entirely and never prompts;
+        # the closing notes still name what is missing and
+        # the remedy, as the --no-tools help promises.
+        _gate_tool_names = ["gitleaks", "shellcheck",
+                            "osv-scanner", "jscpd", "lizard",
+                            "opengrep", "hadolint", "typos",
+                            "check-merge-conflict"]
+        _missing_tools = [n for n in _gate_tool_names
+                          if not shutil.which(n)]
+        if _missing_tools and not args.no_tools:
+            _provision = None
+            if interactive:
+                say("gate tools missing ("
+                    + ", ".join(_missing_tools) + ").")
+                _provision = _confirm_tool_install()
+                if not _provision:
+                    # Declining is the interactive equivalent
+                    # of --no-tools, not a failure: setup
+                    # carries on, exits 0, and the closing
+                    # notes name what is still missing and
+                    # the one-step remedy.
+                    note = ("tools: provisioning declined — "
+                            "gate tools are still missing ("
+                            + ", ".join(_missing_tools)
+                            + "); run `repo-kit install-tools` "
+                              "to install them all, pinned "
+                              "and sha256-verified, in one "
+                              "step.")
+                    say(note)
+                    notes.append(note)
+            elif len(_missing_tools) == len(_gate_tool_names):
+                _provision = True
+            if _provision:
+                if interactive:
+                    # The missing list was just printed above
+                    # the prompt; don't repeat it.
+                    say("provisioning them now with "
+                        "`repo-kit install-tools`:")
+                else:
+                    say("gate tools missing ("
+                        + ", ".join(_missing_tools)
+                        + ") — provisioning them now with "
+                          "`repo-kit install-tools`:")
+                trc = cmd_install_tools(
+                    tooling, argparse.Namespace(dry_run=False))
+                if trc != 0:
+                    note = ("tools: PROVISIONING FAILED — "
+                            "`repo-kit install-tools` did not "
+                            "complete; some gate tools are "
+                            "still missing ("
+                            + ", ".join(_missing_tools)
+                            + "). Fix the failure above and "
+                              "re-run `repo-kit install-tools`.")
+                    say(note)
+                    notes.append(note)
+                    rc = 1
+            elif not interactive:
+                notes.append(
+                    "tools: gate tools are missing ("
+                    + ", ".join(_missing_tools)
+                    + ") — `repo-kit install-tools` installs "
+                      "them all, pinned and sha256-verified, "
+                      "in one step")
+        elif _missing_tools:
+            # --no-tools with tools missing: no prompt, no
+            # download — but the remedy is named in the
+            # closing notes, as the help text promises.
+            notes.append(
+                "tools: gate tools are missing ("
+                + ", ".join(_missing_tools)
+                + ") — provisioning skipped (--no-tools); "
+                  "`repo-kit install-tools` installs them "
+                  "all, pinned and sha256-verified, in "
+                  "one step")
         if args.repo is not None or interactive:
             if not _kit_installed(repo):
                 irc = cmd_init(tooling, repo)
@@ -848,7 +994,18 @@ def _setup_hosted(tooling, repo, args, interactive):
         f"(ruleset variant {variant}) via `repo-kit "
         "provision` — the hosted engine; setup only routes "
         "to it:")
-    return cmd_provision(tooling, pargs), notes
+    prc = cmd_provision(tooling, pargs)
+    if prc == 0 and any(
+            os.path.exists(os.path.join(
+                repo, ".github", "workflows", name))
+            for name in ("dashboard.yml", "self-dashboard.yml")):
+        # Dashboard surfacing (v0.6.1): provision set the
+        # Pages source; now make the dashboard FINDABLE —
+        # the repo homepage + a README link (_surface_dashboard).
+        for note in _surface_dashboard(tooling, repo, target):
+            say(note)
+            notes.append(note)
+    return prc, notes
 
 
 def _pattern_answers_given(args):
@@ -1309,6 +1466,438 @@ def cmd_env(tooling, args):
             print(f"  hooks -> {repo}")
             install_hooks(tooling, repo)
     return 0
+
+
+# ------------------------------------------------------------------
+# install-tools (v0.6.1): the tool provisioner. Downloads the
+# gate's pinned external binaries from tools/dependencies.txt
+# (the manifest is the single source of truth for versions and
+# for the LINUX sha256 pins), verifies each download's sha256
+# BEFORE installing it, and pip-installs the two pip tools.
+# The Linux asset names/layouts mirror .github/workflows/
+# self-gate.yml's install steps exactly (that file is the
+# ground truth CI uses). The manifest carries only Linux
+# hashes, so the macOS (darwin) assets and hashes live in the
+# table below — hashes computed from the official release
+# archives (coordinator-verified 2026-12-09; gitleaks also
+# cross-checked against the project's official checksums file,
+# hadolint against the digests on the project's release page),
+# the same practice as the manifest's own notes.
+# ------------------------------------------------------------------
+
+def _load_dependency_manifest(tooling):
+    """tools/dependencies.txt -> {name: (kind, version,
+    {dpkg-arch: sha256})}. The manifest format is documented
+    in the file itself; gate_report.load_pins reads the same
+    file for versions."""
+    entries = {}
+    path = os.path.join(tooling, "tools", "dependencies.txt")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return entries
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 4 or not parts[0]:
+            continue
+        hashes = {}
+        for pair in parts[3].split(";"):
+            k, _, v = pair.partition("=")
+            if k.strip() and v.strip():
+                hashes[k.strip()] = v.strip()
+        entries[parts[0]] = (parts[1], parts[2], hashes)
+    return entries
+
+
+# Per binary tool: the release-download base URL (with {v} =
+# the pinned version) and, per (platform, canonical arch), the
+# asset name and the path of the binary inside the archive
+# (None for a bare binary asset, installed as-is). Canonical
+# arch: "arm64" or "x86_64" (see _canonical_arch); asset-name
+# arch spellings (x64 / amd64 / aarch64 / x86) are encoded in
+# the asset names themselves. Darwin sha256 pins are in
+# _DARWIN_PINS below; Linux pins come from the manifest.
+_BINARY_TOOL_SPECS = {
+    "gitleaks": {
+        "base": "https://github.com/gitleaks/gitleaks/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("gitleaks_{v}_linux_x64.tar.gz", "gitleaks"),
+            ("linux", "arm64"): ("gitleaks_{v}_linux_arm64.tar.gz", "gitleaks"),
+            ("darwin", "arm64"): ("gitleaks_{v}_darwin_arm64.tar.gz", "gitleaks"),
+            ("darwin", "x86_64"): ("gitleaks_{v}_darwin_x64.tar.gz", "gitleaks"),
+        },
+    },
+    "shellcheck": {
+        "base": "https://github.com/koalaman/shellcheck/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("shellcheck-v{v}.linux.x86_64.tar.xz", "shellcheck-v{v}/shellcheck"),
+            ("linux", "arm64"): ("shellcheck-v{v}.linux.aarch64.tar.xz", "shellcheck-v{v}/shellcheck"),
+            ("darwin", "arm64"): ("shellcheck-v{v}.darwin.aarch64.tar.xz", "shellcheck-v{v}/shellcheck"),
+            ("darwin", "x86_64"): ("shellcheck-v{v}.darwin.x86_64.tar.xz", "shellcheck-v{v}/shellcheck"),
+        },
+    },
+    "osv-scanner": {
+        "base": "https://github.com/google/osv-scanner/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("osv-scanner_linux_amd64", None),
+            ("linux", "arm64"): ("osv-scanner_linux_arm64", None),
+            ("darwin", "arm64"): ("osv-scanner_darwin_arm64", None),
+            ("darwin", "x86_64"): ("osv-scanner_darwin_amd64", None),
+        },
+    },
+    "jscpd": {
+        "base": "https://github.com/kucherenko/jscpd/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("jscpd-linux-x64-gnu.tar.gz", "jscpd"),
+            ("linux", "arm64"): ("jscpd-linux-arm64-gnu.tar.gz", "jscpd"),
+            ("darwin", "arm64"): ("jscpd-darwin-arm64.tar.gz", "jscpd"),
+            ("darwin", "x86_64"): ("jscpd-darwin-x64.tar.gz", "jscpd"),
+        },
+    },
+    "opengrep": {
+        "base": "https://github.com/opengrep/opengrep/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("opengrep_manylinux_x86", None),
+            ("linux", "arm64"): ("opengrep_manylinux_aarch64", None),
+            ("darwin", "arm64"): ("opengrep_osx_arm64", None),
+            ("darwin", "x86_64"): ("opengrep_osx_x86", None),
+        },
+    },
+    "hadolint": {
+        "base": "https://github.com/hadolint/hadolint/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("hadolint-linux-x86_64", None),
+            ("linux", "arm64"): ("hadolint-linux-arm64", None),
+            ("darwin", "arm64"): ("hadolint-macos-arm64", None),
+            ("darwin", "x86_64"): ("hadolint-macos-x86_64", None),
+        },
+    },
+    "typos": {
+        "base": "https://github.com/crate-ci/typos/releases/download/v{v}/",
+        "assets": {
+            ("linux", "x86_64"): ("typos-v{v}-x86_64-unknown-linux-musl.tar.gz", "./typos"),
+            ("linux", "arm64"): ("typos-v{v}-aarch64-unknown-linux-musl.tar.gz", "./typos"),
+            ("darwin", "arm64"): ("typos-v{v}-aarch64-apple-darwin.tar.gz", "./typos"),
+            ("darwin", "x86_64"): ("typos-v{v}-x86_64-apple-darwin.tar.gz", "./typos"),
+        },
+    },
+}
+
+# macOS sha256 pins (see the provenance note above): per tool,
+# per canonical arch. The manifest carries only Linux hashes.
+_DARWIN_PINS = {
+    "gitleaks": {
+        "arm64": "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5",
+        "x86_64": "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709",
+    },
+    "shellcheck": {
+        "arm64": "56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79",
+        "x86_64": "3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6",
+    },
+    "osv-scanner": {
+        "arm64": "b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3",
+        "x86_64": "b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b",
+    },
+    "jscpd": {
+        "arm64": "e119c4c5388118ad348a799c478589f7ad0fa707c0b7c819d6febc94f6f98522",
+        "x86_64": "7e5b81a0b30f1d261bf9cd8d8e72be43f0ce55a54a9374f1111123bb29362362",
+    },
+    "opengrep": {
+        "arm64": "a17c1881bb40e3214266a7a291cf4f2ae3bc56c1715628b5712d2ec816bc3e2d",
+        "x86_64": "c3bd18e0d898d44e28419d95dad57c8928bb46ab32889a0ee1f72a87ad9627af",
+    },
+    "hadolint": {
+        "arm64": "9c04539bd0eb6306b07bb42431013ddc2099f3d3e2363449df11709008d61712",
+        "x86_64": "a92fe0bfefe1d4aa5082c54ad051f1e9c8b5b21f0a9cfa475867ee1cd5882672",
+    },
+    "typos": {
+        "arm64": "a4877e9ec7062dcd4115a65184c31452dbdc59f06e42c81e13a2230710d92717",
+        "x86_64": "5324d78ad8e0ee0579e515fdfb473c5730b5c76ebbc3da99832f5c48bd08e3b2",
+    },
+}
+
+_PIP_TOOLS = ["pre-commit-hooks", "lizard"]
+
+
+def _canonical_arch():
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        return "arm64"
+    if machine in ("x86_64", "amd64"):
+        return "x86_64"
+    return machine
+
+
+def _tool_plan(tooling):
+    """Resolve the provisioner's plan for this platform:
+    (binary_plan, pip_plan) where binary_plan entries are
+    (name, version, url, sha256, inner-path-or-None) and
+    pip_plan entries are (name, version). Raises ValueError
+    with a plain message when the platform or a pin is
+    missing."""
+    manifest = _load_dependency_manifest(tooling)
+    plat = sys.platform
+    if plat.startswith("linux"):
+        plat = "linux"
+    elif plat != "darwin":
+        raise ValueError(f"unsupported platform: {sys.platform}")
+    arch = _canonical_arch()
+    manifest_arch = "arm64" if arch == "arm64" else "amd64"
+    binary_plan = []
+    for name, spec in _BINARY_TOOL_SPECS.items():
+        entry = manifest.get(name)
+        if entry is None:
+            raise ValueError(f"{name} is missing from "
+                             "tools/dependencies.txt")
+        _, version, hashes = entry
+        asset_spec = spec["assets"].get((plat, arch))
+        if asset_spec is None:
+            raise ValueError(f"no {plat}/{arch} asset known "
+                             f"for {name}")
+        asset, inner = asset_spec
+        asset = asset.format(v=version)
+        if inner is not None:
+            inner = inner.format(v=version)
+        if plat == "darwin":
+            sha = _DARWIN_PINS.get(name, {}).get(arch)
+        else:
+            sha = hashes.get(manifest_arch)
+        if not sha:
+            raise ValueError(f"no sha256 pin for {name} on "
+                             f"{plat}/{arch}")
+        url = spec["base"].format(v=version) + asset
+        binary_plan.append((name, version, url, sha, inner))
+    pip_plan = []
+    for name in _PIP_TOOLS:
+        entry = manifest.get(name)
+        if entry is None:
+            raise ValueError(f"{name} is missing from "
+                             "tools/dependencies.txt")
+        pip_plan.append((name, entry[1]))
+    return binary_plan, pip_plan
+
+
+def _probe_reports_version(name, version):
+    """True when the tool is on PATH and its ENV_TOOLS version
+    probe reports the pinned version (skip-if-current)."""
+    probe = None
+    for tool_name, cmd, _role in ENV_TOOLS:
+        if tool_name == name:
+            probe = cmd
+            break
+    if probe is None or not shutil.which(probe[0]):
+        return False
+    try:
+        out = subprocess.run(probe, capture_output=True,
+                             text=True, timeout=10)
+    except Exception:  # noqa: BLE001 — a failed probe is not current
+        return False
+    return version in f"{out.stdout or ''}\n{out.stderr or ''}"
+
+
+def _install_downloaded(name, downloaded, inner, dest):
+    """Install one sha256-verified download as dest/name,
+    mode 755. Archives are extracted with tarfile and the
+    binary is located by its in-archive path; bare binaries
+    install as-is."""
+    target = os.path.join(dest, name)
+    if inner is None:
+        shutil.copyfile(downloaded, target)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            with tarfile.open(downloaded) as tar:
+                try:
+                    tar.extractall(tmp, filter="data")
+                except TypeError:
+                    # The "data" filter is the traversal
+                    # protection; without it (older Pythons)
+                    # extracting unfiltered is not an option —
+                    # refuse this tool, fail-closed like the
+                    # rest of this command.
+                    raise OSError(
+                        "this Python's tarfile has no 'data' "
+                        "extraction filter, so the archive "
+                        f"for {name} cannot be extracted "
+                        "safely — refusing to install it")
+            want = inner.lstrip("./")
+            found = None
+            for dirpath, _dirnames, filenames in os.walk(tmp):
+                for fn in filenames:
+                    full = os.path.join(dirpath, fn)
+                    rel = os.path.relpath(full, tmp)
+                    if rel == want or rel.endswith("/" + want) \
+                            or fn == os.path.basename(want):
+                        found = full
+                        break
+                if found:
+                    break
+            if found is None:
+                raise OSError(f"the downloaded archive for "
+                              f"{name} does not contain {inner}")
+            shutil.copyfile(found, target)
+    os.chmod(target, 0o755)
+
+
+def cmd_install_tools(tooling, args):
+    """`repo-kit install-tools`: provision the gate's pinned
+    external tools into $REPOKIT_TOOLS_DIR (default
+    ~/.local/bin). Every binary download is sha256-verified
+    against its pin BEFORE anything is installed from it; a
+    mismatch refuses that tool (named, with the word sha256),
+    the rest still install, and the command exits 1 if
+    anything failed."""
+    try:
+        binary_plan, pip_plan = _tool_plan(tooling)
+    except ValueError as exc:
+        say(f"install-tools: {exc}")
+        return 1
+    dest = os.environ.get("REPOKIT_TOOLS_DIR") or os.path.join(
+        os.path.expanduser("~"), ".local", "bin")
+    if args.dry_run:
+        print("repo-kit install-tools — DRY RUN: the plan "
+              f"(nothing is downloaded or installed; destination "
+              f"would be {dest}):")
+        for name, version, url, _sha, _inner in binary_plan:
+            print(f"  {name} {version} — {url}")
+        for name, version in pip_plan:
+            print(f"  {name} {version} — pip install --user "
+                  f"--break-system-packages {name}=={version}")
+        return 0
+    os.makedirs(dest, exist_ok=True)
+    installed, skipped, failed = [], [], []
+    for name, version, url, sha, inner in binary_plan:
+        if _probe_reports_version(name, version):
+            print(f"  skip {name} {version} — already on PATH "
+                  "at the pinned version")
+            skipped.append(name)
+            continue
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            downloaded = tf.name
+        try:
+            with open(downloaded, "wb") as fh:
+                proc = subprocess.run(["curl", "-fsSL", url],
+                                      stdout=fh)
+            if proc.returncode != 0:
+                say(f"FAILED {name}: the download from {url} "
+                    f"failed (curl exit {proc.returncode})")
+                failed.append(name)
+                continue
+            digest = hashlib.sha256()
+            with open(downloaded, "rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != sha:
+                say(f"REFUSED {name}: the downloaded file's "
+                    f"sha256 ({digest.hexdigest()}) does not "
+                    f"match the pinned sha256 ({sha}) — nothing "
+                    "was installed for this tool")
+                failed.append(name)
+                continue
+            _install_downloaded(name, downloaded, inner, dest)
+        except (OSError, tarfile.TarError) as exc:
+            say(f"FAILED {name}: {exc}")
+            failed.append(name)
+            continue
+        finally:
+            try:
+                os.unlink(downloaded)
+            except OSError:
+                pass
+        print(f"  installed {name} {version} -> "
+              f"{os.path.join(dest, name)}")
+        installed.append(name)
+    for name, version in pip_plan:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--user",
+             "--break-system-packages", f"{name}=={version}"])
+        if proc.returncode != 0:
+            say(f"FAILED {name}: pip install of "
+                f"{name}=={version} failed (exit "
+                f"{proc.returncode})")
+            failed.append(name)
+        else:
+            print(f"  installed {name} {version} (pip --user)")
+            installed.append(name)
+    print("repo-kit install-tools — summary:")
+    print(f"  installed: {', '.join(installed) if installed else 'none'}")
+    print(f"  skipped (already current): "
+          f"{', '.join(skipped) if skipped else 'none'}")
+    if failed:
+        print(f"  FAILED: {', '.join(failed)}")
+    print(f"  destination: {dest}")
+    if dest not in os.environ.get("PATH", "").split(os.pathsep):
+        print("  the destination directory is not on your PATH — add it:")
+        print(f'export PATH="{dest}:$PATH"')
+    return 1 if failed else 0
+
+
+def _args_install_tools(sp, dt):
+    sp.add_argument("--tooling", default=dt)
+    sp.add_argument("--dry-run", action="store_true",
+                    help="print the plan — every tool with its "
+                         "pinned version and download URL — and "
+                         "download and install nothing")
+
+
+def _surface_dashboard(tooling, repo, target):
+    """Surface the repo's project dashboard (item 4): the
+    dashboard URL is https://<owner>.github.io/<name>/ from
+    the OWNER/NAME target. If the hosted repo's homepage is
+    empty, set it to the dashboard URL via the GitHub API;
+    if a homepage is already set, never touch it. Either
+    way, make sure the local README carries the dashboard
+    link (inserted once, immediately after its first line).
+    Returns a list of note strings; every note includes the
+    dashboard URL."""
+    owner, _, name = target.partition("/")
+    url = f"https://{owner}.github.io/{name}/"
+    notes = []
+    rc, out, _err = _gh_api("GET", f"repos/{target}")
+    homepage = None
+    if rc == 0:
+        try:
+            homepage = json.loads(out or "{}").get("homepage")
+        except ValueError:
+            homepage = None
+    if homepage:
+        notes.append(f"dashboard: the repo's homepage is "
+                     f"already set ({homepage}) — left as-is; "
+                     f"the dashboard lives at {url}")
+    else:
+        prc, _pout, _perr = _gh_api("PATCH", f"repos/{target}",
+                                    {"homepage": url})
+        if prc == 0:
+            notes.append(f"dashboard: set the homepage to "
+                         f"{url} — the project dashboard")
+        else:
+            notes.append(f"dashboard: could not set the "
+                         f"homepage to {url} (the gh call "
+                         "failed) — set it by hand in the "
+                         "repo's About section; the dashboard "
+                         f"lives at {url}")
+    readme = os.path.join(repo, "README.md")
+    if os.path.exists(readme):
+        with open(readme, encoding="utf-8") as fh:
+            text = fh.read()
+        if url not in text:
+            lines = text.split("\n")
+            link = f"[Project dashboard]({url})"
+            if lines:
+                lines.insert(1, link)
+            else:
+                lines = [link]
+            with open(readme, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            notes.append(f"dashboard: added the dashboard "
+                         f"link ({url}) to README.md")
+        else:
+            notes.append(f"dashboard: README.md already "
+                         f"links the dashboard ({url})")
+    return notes
 
 
 RULESET_NAME = "default-branch"
@@ -3253,6 +3842,13 @@ def _args_setup(sp, dt):
     sp.add_argument("--no-defaults", action="store_true",
                     help="skip the defaults offer (pattern-"
                          "list interview only)")
+    sp.add_argument("--no-tools", action="store_true",
+                    help="door: do not provision the gate's "
+                         "external tools even when they are "
+                         "missing, and do not ask (the "
+                         "remedy, `repo-kit "
+                         "install-tools`, is named in the "
+                         "closing notes instead)")
     sp.add_argument("--local-only", action="store_true",
                     help="door: skip the hosted section "
                          "(person + repo scopes only)")
@@ -3453,6 +4049,17 @@ REGISTRY = [
               ".git/hooks/pre-push)",
      "add_args": _args_env,
      "run": lambda t, a: cmd_env(t, a)},
+    {"name": "install-tools", "group": "Set up a repo",
+     "summary": "download the gate's pinned external tools "
+                "(sha256-verified) into ~/.local/bin or "
+                "$REPOKIT_TOOLS_DIR",
+     "state": "the installed tool binaries in the destination "
+              "directory ($REPOKIT_TOOLS_DIR, default "
+              "~/.local/bin) and the two pip tools in the "
+              "user site-packages; versions and hashes are "
+              "pinned in tools/dependencies.txt",
+     "add_args": _args_install_tools,
+     "run": lambda t, a: cmd_install_tools(t, a)},
     {"name": "map", "group": "Set up a repo",
      "summary": "(re)generate the repo's codebase map",
      "state": "dev-resources/codebase-map.md in the repo "

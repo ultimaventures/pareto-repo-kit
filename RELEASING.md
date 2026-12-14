@@ -47,3 +47,14 @@ reusable-workflow ref, the tooling checkout, and the consistency
 
 Done: `main` carries the release, and the version tag points at
 its merge commit.
+
+## Re-tag discipline
+
+The release tag sits on the FINAL branch head. Any commit that
+lands after tagging — a fix, or a bot refresh such as the
+codebase-map write-back — moves the head, so the tag must be
+re-pointed (re-created on the new head) before the merge. A tag
+left pointing at a superseded head names a tree the release no
+longer is. `finish-release.sh`'s tree-identity refusal is the
+backstop that catches a missed re-tag at the end; it is not the
+plan — the plan is to re-tag when the head moves.

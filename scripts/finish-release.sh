@@ -17,6 +17,9 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
+git checkout main
+git pull --ff-only
+
 version="v$(cat VERSION)"
 
 if ! git rev-parse --verify "refs/tags/$version" >/dev/null 2>&1; then
@@ -26,9 +29,6 @@ if ! git rev-parse --verify "refs/tags/$version" >/dev/null 2>&1; then
 fi
 
 tagged_tree=$(git rev-parse "$version^{tree}")
-
-git checkout main
-git pull --ff-only
 
 head_tree=$(git rev-parse "HEAD^{tree}")
 if [ "$tagged_tree" != "$head_tree" ]; then
