@@ -2,9 +2,13 @@
 # repo-tooling pre-push dispatcher — installed by repo-kit.
 # Runs every executable in the tooling repo's tools/checks/ (sorted), each
 # receiving the outgoing commit range as $1 with the repo root as cwd.
-# Adding a check to the toolkit = dropping a script into tools/checks/;
-# repos pick it up on their next `repo-kit hooks` refresh (or immediately,
-# since the hook reads the tooling checkout, not a copy).
+# Adding a check to the toolkit = dropping a script into tools/checks/.
+# The check SCRIPTS and tools are read live from the tooling checkout at
+# push time, but THIS dispatcher's own text is a baked copy (install_hooks
+# writes it into .git/hooks/pre-push): a change to the dispatcher itself
+# reaches a repo only on its next `repo-kit hooks` refresh. The drift
+# check below compares this copy against the tooling checkout's
+# hooks/pre-push at push time and warns loudly when they differ.
 #
 # TWO MODES (v0.4.3). Personal mode is the default: the gate is the
 # user's own guardrail — configuration may come from the user's shell,
@@ -95,6 +99,29 @@ if [ ! -d "$TOOLING_HOME/tools/checks" ]; then
   echo "re-run repo-kit hooks. Push not checked." >&2
   exit 1
 fi
+# DRIFT CHECK (v0.6.1): this dispatcher's text is baked into
+# .git/hooks/pre-push at install time, while the check scripts
+# and tools load live from the tooling checkout — a stale baked
+# copy can run new checks under an old dispatcher (the owner's
+# stale copy named the new tiers by script basename in the
+# report stamp). Compare this script's own text against the
+# checkout's hooks/pre-push, normalizing the one line that
+# legitimately differs (the baked TOOLING_HOME= assignment).
+# A mismatch warns LOUDLY and the push CONTINUES — drift is
+# never a block, in either mode.
+if [ -f "$TOOLING_HOME/hooks/pre-push" ] && [ -f "$0" ]; then
+  _self_norm=$(sed 's|^TOOLING_HOME=.*|TOOLING_HOME=|' "$0" 2>/dev/null)
+  _live_norm=$(sed 's|^TOOLING_HOME=.*|TOOLING_HOME=|' \
+    "$TOOLING_HOME/hooks/pre-push" 2>/dev/null)
+  if [ -n "$_self_norm" ] && [ -n "$_live_norm" ] \
+      && [ "$_self_norm" != "$_live_norm" ]; then
+    echo "repo-tooling: WARNING — this repo's baked pre-push hook is STALE:" >&2
+    echo "it differs from the tooling checkout's hooks/pre-push, so this" >&2
+    echo "push runs under an older dispatcher than the checks it calls." >&2
+    echo "Refresh it with: repo-kit hooks (run in this repo). The push" >&2
+    echo "continues — drift warns, it never blocks." >&2
+  fi
+fi
 AGENT_MODE=0
 [ -f "$TOOLING_HOME/hooks/enforced.marker" ] && AGENT_MODE=1
 export REPOKIT_AGENT_MODE="$AGENT_MODE"
@@ -151,7 +178,7 @@ if [ "$AGENT_MODE" -eq 1 ]; then
   export PATH
   for _v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$_v" in
-      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE|REPOKIT_REPORT_ITEMS|REPOKIT_REPORT_SKIPS) unset "$_v" ;;
+      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE|REPOKIT_GAP_ABORT|REPOKIT_REPORT_ITEMS|REPOKIT_REPORT_SKIPS) unset "$_v" ;;
     esac
   done
   # The global gitconfig lives under the agent's HOME and can
@@ -548,13 +575,31 @@ _rgitdir=$(git rev-parse --git-dir 2>/dev/null || echo .git)
 REPOKIT_REPORT_ITEMS=$(mktemp "$_rgitdir/repokit-items.XXXXXX" 2>/dev/null || echo "")
 REPOKIT_REPORT_SKIPS=$(mktemp "$_rgitdir/repokit-skips.XXXXXX" 2>/dev/null || echo "")
 export REPOKIT_REPORT_ITEMS REPOKIT_REPORT_SKIPS
-trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}"' EXIT
+# The coverage-gap ABORT marker (ns-59, v0.6.1): an explicit
+# coverage-gap decline (typed, or replayed from the per-push
+# memo) makes tools/coverage_gap.py append the check name to
+# this file; after each check the loop below tests it and, if
+# non-empty, aborts the rest of THIS range (the remaining
+# checks are recorded as skipped) instead of grinding through
+# prompts the user has already refused. Created here — after
+# the agent-mode scrub — like the report files above, and
+# cleared at the start of each range's check loop.
+REPOKIT_GAP_ABORT=$(mktemp "$_rgitdir/repokit-gap-abort.XXXXXX" 2>/dev/null || echo "")
+export REPOKIT_GAP_ABORT
+trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}" "${REPOKIT_GAP_ABORT:-}"' EXIT
 
 fail=0
 SELF_MOD_BLOCK=0
 while IFS= read -r RANGE; do
   [ -n "$RANGE" ] || continue
   _report_range "$RANGE"
+  # Per-range abort state (ns-59): a decline in an earlier
+  # range must not abort this one sight-unseen — this range
+  # starts with a clear marker (its first gap will typically
+  # re-decline via the memo, which marks it again).
+  if [ -n "${REPOKIT_GAP_ABORT:-}" ]; then
+    : > "$REPOKIT_GAP_ABORT" 2>/dev/null || true
+  fi
   # The self-modification classification (ns-19): a
   # dispatcher step, NOT a twelfth check — it runs for every
   # push, in both modes and both profiles (no profile can
@@ -647,6 +692,29 @@ while IFS= read -r RANGE; do
       fi
     else
       _record "$_name" "passed" ""
+    fi
+    # ns-59: an explicit coverage-gap decline during this
+    # check aborts the rest of THIS range. Only the marker
+    # triggers this — a check FAILURE never does. The
+    # remaining canonical checks are recorded as skipped
+    # with the abort reason (the same _record mechanism as
+    # every other skipped row), and the next range starts
+    # fresh (marker cleared at the top of the loop).
+    if [ -n "${REPOKIT_GAP_ABORT:-}" ] \
+        && [ -s "$REPOKIT_GAP_ABORT" ]; then
+      echo "— coverage-gap decline: aborting the remaining checks for this range"
+      for _canon in 10-pattern-and-format.sh 20-gitleaks.sh \
+          30-file-hygiene.sh 40-shellcheck.sh 50-repo-checks.sh \
+          60-osv-scanner.sh 70-duplication.sh 80-complexity.sh \
+          90-sast.sh 91-hadolint.sh 92-typos.sh; do
+        case " $_accounted " in
+          *" $_canon "*) ;;
+          *) _record "$(friendly_name "$_canon")" "skipped" \
+               "not run — the push was aborted at the user's coverage-gap decline"
+             _accounted="$_accounted $_canon" ;;
+        esac
+      done
+      break
     fi
   done
   # A canonical check whose script is ABSENT from the
