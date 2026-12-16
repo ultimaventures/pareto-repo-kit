@@ -19,6 +19,13 @@
 [default.extend-words]
 unparseable = "unparseable"
 certifi = "certifi"
+# "recieve" appears in the README only as the worked example
+# of a stopped push; blessing it keeps the example honest.
+# Note the blessing is GLOBAL, not README-scoped: extend-words
+# has no per-file form here, so a real "recieve" typo anywhere
+# in this repo now passes the tier. Accepted for the example;
+# revisit if it ever masks a real one.
+recieve = "recieve"
 
 [files]
 extend-exclude = ["**/tests/run_tests.sh"]

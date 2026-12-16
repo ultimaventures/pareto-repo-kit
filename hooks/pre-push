@@ -178,7 +178,7 @@ if [ "$AGENT_MODE" -eq 1 ]; then
   export PATH
   for _v in $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$_v" in
-      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE|REPOKIT_GAP_ABORT|REPOKIT_REPORT_ITEMS|REPOKIT_REPORT_SKIPS) unset "$_v" ;;
+      GIT_*|GITLEAKS_*|PYTHON*|LD_*|DYLD_*|REPO_TOOLING_HYGIENE_FALLBACK|REPOKIT_ALLOW_COVERAGE_GAPS|REPOKIT_GAP_STATE|REPOKIT_GAP_ABORT|REPOKIT_REPORT_ITEMS|REPOKIT_REPORT_SKIPS|REPOKIT_TOOLS_DIR) unset "$_v" ;;
     esac
   done
   # The global gitconfig lives under the agent's HOME and can
@@ -208,6 +208,28 @@ else
   PROFILE="${REPOKIT_CHECK_PROFILE:-full}"
 fi
 export REPOKIT_CHECK_PROFILE="$PROFILE"
+# TOOL LOOKUP FALLBACK (v0.6.2): setup installs the gate
+# tools into ~/.local/bin (or $REPOKIT_TOOLS_DIR), which is
+# not on PATH on a stock Mac — the cold setup then installed
+# tools the gate could not find. Append the install dir to
+# PATH: appended, never prepended, so a user-installed
+# version on PATH still wins. Personal mode reads the
+# variable from the shell (the user's own machine, the
+# user's own choice); agent mode reads it only from the
+# supervisor-written enforced.env (the shell copy is
+# scrubbed above — ADR-001).
+if [ "$AGENT_MODE" -eq 1 ]; then
+  _tools_dir=$(_env_value REPOKIT_TOOLS_DIR)
+else
+  _tools_dir="${REPOKIT_TOOLS_DIR:-$HOME/.local/bin}"
+fi
+if [ -n "$_tools_dir" ] && [ -d "$_tools_dir" ]; then
+  case ":$PATH:" in
+    *":$_tools_dir:"*) ;;
+    *) PATH="$PATH:$_tools_dir"; export PATH ;;
+  esac
+fi
+unset _tools_dir
 case "$PROFILE" in
   full|security) ;;
   *)
