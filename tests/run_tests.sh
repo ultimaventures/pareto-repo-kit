@@ -12,7 +12,7 @@
 #           complexity report map coderabbit frontdoor advisory
 #           selfmod selfmodbuilder sast hadolint typos
 #           hadolintbuilder typosbuilder ns47fix v061 release061
-#           v062
+#           v062 v063
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -6487,7 +6487,7 @@ make_minpath() {
   for f in /usr/bin/* /bin/*; do
     b=${f##*/}
     case "$b" in
-      gitleaks|shellcheck|osv-scanner|jscpd|lizard|opengrep|hadolint|typos|check-merge-conflict)
+      gitleaks|shellcheck|osv-scanner|jscpd|lizard|opengrep|hadolint|typos|check-merge-conflict|detect-private-key|check-json|check-yaml|check-toml|trailing-whitespace-fixer|end-of-file-fixer)
         continue ;;
     esac
     [ -e "$1/$b" ] || ln -s "$f" "$1/$b" 2>/dev/null || true
@@ -7233,8 +7233,9 @@ loader.exec_module(rk)
 scripts = os.path.join(work, "v062-user-scripts")
 dest = os.path.join(work, "v062-pip-tools")
 os.makedirs(scripts)
-for entry, ver in [("lizard", "1.26.1"),
-                   ("check-merge-conflict", "6.0.0")]:
+for entry, ver in [("lizard", "1.26.1")] + [
+        (e, "6.0.0") for e in
+        rk._PIP_ENTRY_POINTS["pre-commit-hooks"]]:
     with open(os.path.join(scripts, entry), "w") as fh:
         fh.write("#!/bin/sh\necho %s\n" % ver)
     os.chmod(os.path.join(scripts, entry), 0o755)
@@ -7369,9 +7370,160 @@ PYEOF2
 }
 
 
+section_v063() {
+  # v0.6.3 fix round (R11 + R10): hygiene entry-point parity
+  # + missing-tool coverage gap (never a false finding),
+  # gate end summary, commit-msg type-prefix menu,
+  # CODEOWNERS self-modification classification.
+  local T="$WORK/t-v063"; new_tooling "$T"
+  local MINPATH="$WORK/minpath-v063"; make_minpath "$MINPATH"
+  local OUT="$WORK/v063.out"
+
+  # ---- parity: _PIP_ENTRY_POINTS names exactly the tools
+  # file_hygiene invokes.
+  python3 - "$SRC" >"$OUT" 2>&1 <<'PYEOF'
+import ast, sys
+src = sys.argv[1]
+def assign(path, name):
+    tree = ast.parse(open(path).read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name
+                for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise SystemExit(f"{name} not found in {path}")
+hygiene = set(assign(src + "/tools/file_hygiene.py",
+                     "HYGIENE_TOOLS"))
+pip = assign(src + "/install/repo-kit", "_PIP_ENTRY_POINTS")
+assert set(pip["pre-commit-hooks"]) == hygiene, (
+    pip["pre-commit-hooks"], hygiene)
+gate = assign(src + "/install/repo-kit", "GATE_TOOL_NAMES")
+assert hygiene <= set(gate), gate
+print("PARITY-OK")
+PYEOF
+  expect_rc 0 "v063: pip entry-point map matches hygiene tool list" $?
+  expect_grep "v063: parity unit ran" "$OUT" "PARITY-OK"
+
+  # ---- hygiene primary with NO tools anywhere: coverage
+  # gap named once per tool, hard failure, and NO false
+  # trailing-whitespace / final-newline findings.
+  local R="$WORK/r-v063-hyg"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  echo base > "$R/a.txt"; commit "$R" "chore: base"
+  printf 'clean line\n' > "$R/b.md"; commit "$R" "docs: clean"
+  local EMPTYTD="$WORK/v063-empty-tools"; mkdir -p "$EMPTYTD"
+  ( cd "$R" && env PATH="$MINPATH" REPOKIT_TOOLS_DIR="$EMPTYTD" \
+      python3 "$SRC/tools/file_hygiene.py" --repo . \
+        --range "HEAD~1..HEAD" --mode primary ) >"$OUT" 2>&1
+  expect_rc 1 "v063: hygiene primary with missing tools fails" $?
+  expect_grep "v063: missing tool reported as coverage gap" "$OUT" "could not run — that part of the check did not happen (coverage gap, not a finding)"
+  expect_grep "v063: gap remedy names install-tools" "$OUT" "repo-kit install-tools"
+  expect_no_grep "v063: no false trailing-whitespace finding" "$OUT" "has trailing whitespace as committed"
+  expect_no_grep "v063: no false final-newline finding" "$OUT" "has a missing final newline as committed"
+
+  # ---- hygiene resolves tools from the tools dir fallback.
+  local TD="$WORK/v063-tools"; mkdir -p "$TD"
+  local tool
+  for tool in check-merge-conflict detect-private-key check-json check-yaml check-toml trailing-whitespace-fixer end-of-file-fixer; do
+    printf '#!/bin/sh\nexit 0\n' > "$TD/$tool"; chmod +x "$TD/$tool"
+  done
+  ( cd "$R" && env PATH="$MINPATH" REPOKIT_TOOLS_DIR="$TD" \
+      python3 "$SRC/tools/file_hygiene.py" --repo . \
+        --range "HEAD~1..HEAD" --mode primary ) >"$OUT" 2>&1
+  expect_rc 0 "v063: hygiene finds entry points in the tools dir" $?
+  expect_grep "v063: hygiene clean via tools-dir fallback" "$OUT" "file hygiene (pre-commit-hooks): clean"
+
+  # ---- end summary: last thing printed, failures first
+  # with fix lines, warnings grouped, advisory counted.
+  local ITEMS="$WORK/v063-items.jsonl"
+  printf '%s\n' '{"range":"HEAD~1..HEAD","check":"patterns","class":"security","text":"CODEOWNERS edited"}' '{"range":"HEAD~1..HEAD","check":"duplication","class":"attention","text":"clone found"}' > "$ITEMS"
+  printf 'range\tHEAD~1..HEAD\ncheck\tpatterns\tpassed\t\ncheck\thygiene\tfailed\texit 1\ncheck\tduplication\tadvisory-with-findings\texit 1\ncheck\ttypos\tskipped\tdisabled\n' \
+    | REPOKIT_TOOLING_HOME="$SRC" python3 "$SRC/tools/gate_report.py" \
+        --repo "$R" --items-file "$ITEMS" >"$OUT" 2>&1
+  expect_rc 0 "v063: gate report renders" $?
+  expect_grep "v063: end summary banner names failure count" "$OUT" "FAILURES NEEDING ATTENTION (1): hygiene"
+  expect_grep "v063: end summary gives a fix line" "$OUT" "Fix: fix the files named above"
+  expect_grep "v063: end summary groups warnings" "$OUT" "Warnings/flags (2 item(s), grouped)"
+  expect_grep "v063: end summary counts advisory" "$OUT" "Advisory-with-findings (1): duplication"
+  local last
+  last=$(tail -1 "$OUT")
+  case "$last" in *'!!!!'*) ok "v063: summary banner is the last line" ;; *) bad "v063: summary banner is the last line (got: $last)" ;; esac
+
+  # ---- commit-msg hook: non-TTY personal passes unchanged;
+  # prefixed passes; agent mode hard-fails with remedy;
+  # config off-switch; pty menu prepends chosen prefix.
+  local CM="$WORK/v063-commit-msg"
+  sed "s|\"__TOOLING_HOME__\"|'$T'|" "$SRC/hooks/commit-msg" > "$CM"
+  chmod +x "$CM"
+  printf 'add a thing\n' > "$WORK/v063-msg.txt"
+  ( cd "$R" && setsid python3 "$CM" "$WORK/v063-msg.txt" ) >"$OUT" 2>&1
+  expect_rc 0 "v063: commit-msg non-TTY personal passes" $?
+  expect_grep "v063: commit-msg non-TTY leaves subject alone" "$WORK/v063-msg.txt" "^add a thing$"
+  touch "$T/hooks/enforced.marker"
+  ( cd "$R" && setsid python3 "$CM" "$WORK/v063-msg.txt" ) >"$OUT" 2>&1
+  expect_rc 1 "v063: commit-msg agent mode hard-fails unprefixed" $?
+  expect_grep "v063: agent remedy names the fix" "$OUT" "amend the subject to start with a Conventional Commits type"
+  printf 'fix: already prefixed\n' > "$WORK/v063-msg.txt"
+  ( cd "$R" && setsid python3 "$CM" "$WORK/v063-msg.txt" ) >"$OUT" 2>&1
+  expect_rc 0 "v063: commit-msg agent mode passes prefixed" $?
+  rm -f "$T/hooks/enforced.marker"
+  export REPOKIT_COMMIT_FORMAT_PROMPT=off
+  printf 'add a thing\n' > "$WORK/v063-msg.txt"
+  ( cd "$R" && printf '2\n' | script -qec "python3 $CM $WORK/v063-msg.txt" /dev/null ) >"$OUT" 2>&1
+  expect_grep "v063: config off-switch suppresses the menu" "$WORK/v063-msg.txt" "^add a thing$"
+  unset REPOKIT_COMMIT_FORMAT_PROMPT
+  ( cd "$R" && printf '2\n' | script -qec "python3 $CM $WORK/v063-msg.txt" /dev/null ) >"$OUT" 2>&1
+  expect_grep "v063: menu choice 2 prepends fix:" "$WORK/v063-msg.txt" "^fix: add a thing$"
+  expect_grep "v063: menu names the off-switch" "$OUT" "repokit.commit-format-prompt false"
+  expect_grep "v063: menu glosses chore vs fix" "$OUT" "maintenance, no behavior change"
+
+  # ---- CODEOWNERS is self-modification surface (R10-B).
+  python3 - "$SRC" >"$OUT" 2>&1 <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import self_modification as sm
+for p in ("CODEOWNERS", ".github/CODEOWNERS",
+          "docs/CODEOWNERS"):
+    assert sm.classify(p) == "code ownership", p
+assert sm.classify("sub/CODEOWNERS") is None
+print("CODEOWNERS-CLASSIFY-OK")
+PYEOF
+  expect_rc 0 "v063: CODEOWNERS paths classify as code ownership" $?
+
+  # ---- agent mode: env-sourced tools-dir fallback is
+  # CLOSED (review Major). Fake entry points in the fallback
+  # dir must never execute; the tools gap instead.
+  local FAKE="$WORK/v063-fake-tools"; mkdir -p "$FAKE"
+  for tool in check-merge-conflict detect-private-key check-json check-yaml check-toml trailing-whitespace-fixer end-of-file-fixer; do
+    printf '#!/bin/sh\ntouch "%s/v063-fake-ran"\nexit 0\n' "$WORK" > "$FAKE/$tool"
+    chmod +x "$FAKE/$tool"
+  done
+  ( cd "$R" && env PATH="$MINPATH" REPOKIT_AGENT_MODE=1 \
+      REPOKIT_TOOLS_DIR="$FAKE" \
+      python3 "$SRC/tools/file_hygiene.py" --repo . \
+        --range "HEAD~1..HEAD" --mode primary ) >"$OUT" 2>&1
+  expect_rc 1 "v063: agent mode hygiene gaps without PATH tools" $?
+  if [ ! -e "$WORK/v063-fake-ran" ]; then ok "v063: agent mode never executes env-directed fake entry points"; else bad "v063: agent mode never executes env-directed fake entry points"; fi
+  expect_grep "v063: agent gap is a coverage gap, not a finding" "$OUT" "coverage gap, not a finding"
+
+  # ---- end summary dedup: duplicate records count once.
+  printf 'range\tHEAD~1..HEAD\ncheck\thygiene\tfailed\texit 1\ncheck\thygiene\tfailed\texit 1\ncheck\thygiene\tadvisory-with-findings\texit 1\n' \
+    | REPOKIT_TOOLING_HOME="$SRC" python3 "$SRC/tools/gate_report.py" \
+        --repo "$R" >"$OUT" 2>&1
+  expect_grep "v063: end summary dedups failed checks" "$OUT" "FAILURES NEEDING ATTENTION (1): hygiene"
+  expect_no_grep "v063: failed check not also advisory" "$OUT" "Advisory-with-findings"
+
+  # ---- commit-msg unrecognized choice re-asks.
+  printf 'add a thing\n' > "$WORK/v063-msg.txt"
+  ( cd "$R" && printf '9\n2\n' | script -qec "python3 $CM $WORK/v063-msg.txt" /dev/null ) >"$OUT" 2>&1
+  expect_grep "v063: unrecognized choice is re-asked" "$OUT" "is not a choice"
+  expect_grep "v063: re-ask then choice applies" "$WORK/v063-msg.txt" "^fix: add a thing$"
+}
+
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061 v062"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061 v062 v063"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"

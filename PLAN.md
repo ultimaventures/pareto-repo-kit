@@ -6305,3 +6305,17 @@ dir only from enforced.env), README quick-start landing
 seeding (CODERABBIT-SETUP.md + gitignore block refresh).
 Still queued: thin shim, no prompt deadline in personal
 mode, decline stops the whole push.
+
+ns-71 — v0.6.3 fix round (2026-12-18, R11 + R10): hygiene
+entry-point parity (all seven pre-commit-hooks tools linked
+into the tools dir; parity test vs file_hygiene HYGIENE_TOOLS),
+tools-dir fallback in hygiene lookup, missing tool = named
+coverage gap with remedy, never a false finding; gate end
+summary banner (failures first with fix lines, warnings
+grouped, advisory counted; final dispatcher line names the
+failed checks); commit-msg type-prefix menu (TTY + personal
+only, feat/fix/docs/chore glossed, other/edit, ignore,
+git-config off-switch named in menu, no auto-ignore; agent
+mode hard-fails with remedy); CODEOWNERS escalation (R10:
+non-owner PR touching CODEOWNERS hard-fails in CI, owner
+merges via bypass; CODEOWNERS in self-modification sets).

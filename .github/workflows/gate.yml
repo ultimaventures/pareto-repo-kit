@@ -24,7 +24,7 @@ on:
         # gate code (this sat at v0.1.0 through three releases —
         # v0.4.2, reviewer round 2 item 4). Callers should pin
         # explicitly; bump this default with each release.
-        default: "v0.6.2"
+        default: "v0.6.3"
 
 permissions:
   contents: read
@@ -141,6 +141,11 @@ jobs:
           # every other event value in this step, never inline
           # expansion. Empty for push events.
           REPOKIT_PR_BODY: ${{ github.event.pull_request.body }}
+          # CODEOWNERS hard gate (R10-A, v0.6.3): a non-owner
+          # PR touching CODEOWNERS fails ci_checks; the owner
+          # merges consciously via bypass.
+          REPOKIT_PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPOKIT_REPO_OWNER: ${{ github.repository_owner }}
         run: |
           if [ "$EVENT_NAME" = "pull_request" ]; then
             RANGE="origin/${BASE_REF}..HEAD"
