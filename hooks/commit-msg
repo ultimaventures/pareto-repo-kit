@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+# repo-tooling commit-msg hook (v0.6.3, owner ruling R11):
+# Conventional Commits adherence fixed at the moment of
+# decision, not flagged after the push. When the subject has
+# no type prefix, a person at a terminal gets a short menu
+# (feat/fix/docs/chore with plain-English glosses, other/edit,
+# ignore) and the chosen prefix is prepended before the
+# commit exists — no hash invalidation, no re-push.
+#
+# Guardrails: TTY + personal mode only. No terminal (IDE,
+# script, CI) -> no prompt, commit proceeds; the pre-push
+# advisory still mentions it. Agent mode (enforced.marker in
+# the tooling checkout) -> hard fail with the exact remedy,
+# because an agent can fix instantly and must never be
+# prompted. Off-switch: git config
+# repokit.commit-format-prompt false (named in the menu;
+# choosing ignore is never remembered automatically).
+import os
+import re
+import subprocess
+import sys
+
+TOOLING_HOME = "__TOOLING_HOME__"
+
+TYPES = ("feat", "fix", "docs", "adr", "test", "refactor",
+         "chore", "build", "ci", "perf", "style", "revert")
+SUBJECT_RX = re.compile(
+    r"^(?:" + "|".join(TYPES) + r")(?:\([^)]+\))?!?:\s")
+MENU = (
+    ("feat", "a new feature or capability"),
+    ("fix", "repairs something broken"),
+    ("docs", "documentation only"),
+    ("chore", "maintenance, no behavior change"),
+)
+
+
+def _git_config(key):
+    try:
+        out = subprocess.run(
+            ["git", "config", "--get", key],
+            capture_output=True, text=True, timeout=10)
+        return out.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def main(argv):
+    if len(argv) < 2:
+        return 0
+    msg_path = argv[1]
+    try:
+        with open(msg_path, encoding="utf-8",
+                  errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return 0
+    lines = text.splitlines()
+    subject = next((ln.strip() for ln in lines
+                    if ln.strip() and not ln.startswith("#")),
+                   "")
+    if not subject or SUBJECT_RX.match(subject):
+        return 0
+    if subject.startswith(("Merge ", "Revert ", "fixup! ",
+                           "squash! ", "amend! ")):
+        return 0
+    agent = os.path.exists(os.path.join(
+        TOOLING_HOME, "hooks", "enforced.marker"))
+    if agent:
+        print("repo-tooling: commit subject has no type "
+              f"prefix: {subject!r}", file=sys.stderr)
+        print("Fix: amend the subject to start with a "
+              "Conventional Commits type, e.g. "
+              f"'fix: {subject}' (types: "
+              + ", ".join(TYPES) + ").", file=sys.stderr)
+        return 1
+    if _git_config("repokit.commit-format-prompt").lower() \
+            in ("false", "no", "off", "0"):
+        return 0
+    # Env off-switch is personal-mode only (checked after
+    # the agent hard-fail: anything the agent's shell can
+    # set, the agent can fake — ADR-001).
+    if os.environ.get(
+            "REPOKIT_COMMIT_FORMAT_PROMPT", "").lower() \
+            in ("false", "no", "off", "0"):
+        return 0
+    # Personal mode: prompt only with a real terminal.
+    try:
+        tty_r = open("/dev/tty", "r", encoding="utf-8")
+        tty_w = open("/dev/tty", "w", encoding="utf-8")
+    except OSError:
+        return 0
+    try:
+        # Foreground check (coverage_gap.py's shape): a
+        # backgrounded commit must not steal the terminal.
+        if os.tcgetpgrp(tty_r.fileno()) != os.getpgrp():
+            tty_r.close(); tty_w.close()
+            return 0
+    except (OSError, AttributeError):
+        pass  # no tcgetpgrp on this platform: proceed
+    with tty_r, tty_w:
+        tty_w.write(
+            "\nrepo-kit: this commit subject has no type "
+            "prefix:\n"
+            f"  {subject}\n"
+            "Subjects become the public activity feed. "
+            "Add one?\n")
+        for i, (name, gloss) in enumerate(MENU, 1):
+            tty_w.write(f"  {i}) {name}: — {gloss}\n")
+        tty_w.write(
+            "  5) other — type your own subject line\n"
+            "  6) ignore — commit as-is\n"
+            "Don't want to be asked again? Run: git config "
+            "repokit.commit-format-prompt false\n"
+            "Choice [6]: ")
+        choice = None
+        for _attempt in range(3):
+            tty_w.flush()
+            try:
+                choice = tty_r.readline().strip()
+            except OSError:
+                return 0
+            if choice in ("", "1", "2", "3", "4", "5", "6"):
+                break
+            tty_w.write(
+                f"repo-kit: {choice!r} is not a choice — "
+                "enter 1-6 (6 = ignore).\nChoice [6]: ")
+        else:
+            tty_w.write("repo-kit: no recognized choice — "
+                        "committing as-is.\n")
+            return 0
+        new_subject = None
+        if choice in ("1", "2", "3", "4"):
+            new_subject = f"{MENU[int(choice) - 1][0]}: {subject}"
+        elif choice == "5":
+            tty_w.write("New subject: ")
+            tty_w.flush()
+            try:
+                typed = tty_r.readline().strip()
+            except OSError:
+                typed = ""
+            if typed:
+                new_subject = typed
+        if not new_subject:
+            return 0
+        # Replace the first non-comment, non-empty line.
+        done = False
+        out_lines = []
+        for ln in lines:
+            if not done and ln.strip() \
+                    and not ln.startswith("#"):
+                out_lines.append(new_subject)
+                done = True
+            else:
+                out_lines.append(ln)
+        with open(msg_path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out_lines) + "\n")
+        tty_w.write(f"repo-kit: subject is now: "
+                    f"{new_subject}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

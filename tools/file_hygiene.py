@@ -44,6 +44,7 @@ Usage: file_hygiene.py --repo . --range A..B
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,50 @@ KEY_MARKERS = tuple(_pem_header(k) for k in (
     "PRIVATE KEY", "PGP PRIVATE KEY BLOCK"))
 TEXT_EXT = {".md", ".txt", ".py", ".sh", ".yml", ".yaml", ".json", ".toml",
             ".cfg", ".ini", ".js", ".ts", ".rs", ".go", ".html", ".css"}
+
+# Every pre-commit-hooks entry point primary mode invokes
+# (v0.6.3). install/repo-kit's _PIP_ENTRY_POINTS must name
+# exactly this set for the package, so provisioning links
+# them all into the tools dir; a parity test asserts the two
+# lists agree (the v0.6.2 map named only check-merge-conflict,
+# so the other six were never linked on a stock Mac and the
+# gate hard-failed with false findings).
+HYGIENE_TOOLS = ("check-merge-conflict", "detect-private-key",
+                 "check-json", "check-yaml", "check-toml",
+                 "trailing-whitespace-fixer",
+                 "end-of-file-fixer")
+PARSER_BY_EXT = {".json": "check-json", ".yml": "check-yaml",
+                 ".yaml": "check-yaml", ".toml": "check-toml"}
+FIXERS = (("trailing-whitespace-fixer", "trailing whitespace"),
+          ("end-of-file-fixer", "a missing final newline"))
+
+
+def _resolve_tool(name):
+    """PATH-first lookup with the provisioner install dir
+    ($REPOKIT_TOOLS_DIR or ~/.local/bin) as fallback — the
+    dispatcher's arrangement (v0.6.2), repeated here so the
+    driver also works when invoked directly. Returns the
+    path or None."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.environ.get("REPOKIT_AGENT_MODE") == "1":
+        # Agent mode: NO env-sourced fallback (review Major,
+        # v0.6.3). The dispatcher already appended the
+        # supervisor-sourced tools dir to PATH before any
+        # check ran, so shutil.which above is the whole
+        # lookup; reading REPOKIT_TOOLS_DIR here would reopen
+        # the shell-env channel ADR-001 closes — an agent
+        # could point it at a directory of fake entry points
+        # that exit 0. A tool not on the pinned PATH is a
+        # coverage gap, never an env-directed execution.
+        return None
+    tools_dir = os.environ.get("REPOKIT_TOOLS_DIR") or \
+        os.path.join(os.path.expanduser("~"), ".local", "bin")
+    cand = os.path.join(tools_dir, name)
+    if os.path.isfile(cand) and os.access(cand, os.X_OK):
+        return cand
+    return None
 
 
 def run_fallback(repo, range_expr, limit_kib):
@@ -138,20 +183,30 @@ def run_fallback(repo, range_expr, limit_kib):
 def _tool(argv, extracted, true_path):
     """Run one pre-commit-hooks tool on one extracted blob;
     returns (rc, output with the extracted path replaced by
-    the true repo path)."""
+    the true repo path). rc is None when the tool could not
+    run at all (missing/unexecutable/timed out) — a coverage
+    gap, never a finding about the file (v0.6.3: a missing
+    fixer used to read as trailing whitespace on every file).
+    """
+    exe = _resolve_tool(argv[0])
+    if exe is None:
+        return None, (f"file hygiene: {argv[0]} could not run "
+                      "(not found on PATH or in the tools "
+                      "dir)")
     try:
-        proc = subprocess.run(argv + [extracted],
+        proc = subprocess.run([exe] + argv[1:] + [extracted],
                               capture_output=True, text=True,
                               encoding="utf-8", errors="replace",
                               timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return 1, f"file hygiene: {argv[0]} could not run ({exc})"
+        return None, f"file hygiene: {argv[0]} could not run ({exc})"
     out = (proc.stdout + proc.stderr).replace(extracted, true_path)
     return proc.returncode, out
 
 
 def run_primary(repo, range_expr, limit_kib):
     failures = 0
+    missing = set()
     with tempfile.TemporaryDirectory(prefix="repokit-hygiene-") \
             as tmp:
         try:
@@ -226,30 +281,29 @@ def run_primary(repo, range_expr, limit_kib):
                 if _binary and argv[0] == "check-merge-conflict":
                     continue
                 rc, out = _tool(argv, extracted, path)
-                if rc != 0:
+                if rc is None:
+                    missing.add(argv[0])
+                elif rc != 0:
                     failures += 1
                     print(out.rstrip() or
                           f"file hygiene: {argv[0]} failed for "
                           f"{path}")
-            parser = {".json": "check-json",
-                      ".yml": "check-yaml",
-                      ".yaml": "check-yaml",
-                      ".toml": "check-toml"}.get(ext)
+            parser = PARSER_BY_EXT.get(ext)
             if parser and not _binary:
                 rc, out = _tool([parser], extracted, path)
-                if rc != 0:
+                if rc is None:
+                    missing.add(parser)
+                elif rc != 0:
                     failures += 1
                     print(out.rstrip() or
                           f"file hygiene: {parser} failed for "
                           f"{path}")
             if not _binary:
-                for fixer, what in (
-                        ("trailing-whitespace-fixer",
-                         "trailing whitespace"),
-                        ("end-of-file-fixer",
-                         "a missing final newline")):
+                for fixer, what in FIXERS:
                     rc, _out = _tool([fixer], extracted, path)
-                    if rc != 0:
+                    if rc is None:
+                        missing.add(fixer)
+                    elif rc != 0:
                         print(f"::warning::File hygiene: {path} "
                               f"has {what} as committed — fix "
                               "it in your working tree and "
@@ -257,6 +311,24 @@ def run_primary(repo, range_expr, limit_kib):
                               "the committed blobs; it no "
                               "longer edits your files.) "
                               "(Reminder only.)")
+    if missing:
+        # A tool that could not run is a coverage gap, named
+        # once per tool with its remedy — never dressed as a
+        # finding about the files (v0.6.3). It still fails:
+        # primary mode was selected because the package is
+        # (partly) installed, so a missing entry point is a
+        # broken install, and an unconfirmed gap is a hard
+        # failure by the gate's standing rule.
+        for name in HYGIENE_TOOLS:
+            if name in missing:
+                print(f"::error::File hygiene: {name} could "
+                      "not run — that part of the check did "
+                      "not happen (coverage gap, not a "
+                      "finding). Fix: run `repo-kit "
+                      "install-tools` to link the "
+                      "pre-commit-hooks entry points into "
+                      "the tools dir, then re-push.")
+                failures += 1
     if failures:
         print("file hygiene (pre-commit-hooks): hard failure(s) "
               "above")

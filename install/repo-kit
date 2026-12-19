@@ -87,7 +87,11 @@ def say(msg):
 
 GATE_TOOL_NAMES = ["gitleaks", "shellcheck", "osv-scanner",
                    "jscpd", "lizard", "opengrep", "hadolint",
-                   "typos", "check-merge-conflict"]
+                   "typos", "check-merge-conflict",
+                   "detect-private-key", "check-json",
+                   "check-yaml", "check-toml",
+                   "trailing-whitespace-fixer",
+                   "end-of-file-fixer"]
 
 
 def _tools_dir():
@@ -155,8 +159,17 @@ def _install_shim(tooling, dest=None):
 # dir (~/Library/Python/3.9/bin on stock macOS), NOT the
 # tools dir — so without links there, the gate fallback
 # and _which_tool never find them (v0.6.2 review Major 1).
+# The pre-commit-hooks list must name EVERY entry point
+# tools/file_hygiene.py invokes (its HYGIENE_TOOLS) — v0.6.2
+# named only check-merge-conflict, so on a stock Mac the
+# other six were never linked and hygiene hard-failed with
+# false findings. A parity test asserts the lists agree.
 _PIP_ENTRY_POINTS = {
-    "pre-commit-hooks": ["check-merge-conflict"],
+    "pre-commit-hooks": ["check-merge-conflict",
+                         "detect-private-key", "check-json",
+                         "check-yaml", "check-toml",
+                         "trailing-whitespace-fixer",
+                         "end-of-file-fixer"],
     "lizard": ["lizard"],
 }
 
@@ -334,33 +347,55 @@ def install_hooks(tooling, repo):
         return "skipped"
     hooks_dir = os.path.join(repo, git_dir.stdout.strip(), "hooks")
     os.makedirs(hooks_dir, exist_ok=True)
-    dst = os.path.join(hooks_dir, "pre-push")
-    src_text = open(os.path.join(tooling, "hooks", "pre-push"),
-                    encoding="utf-8").read()
     # The baked path lands inside a double-quoted shell string
-    # in the dispatcher (TOOLING_HOME="..."): escape the four
-    # characters that stay special there, so a checkout path
-    # containing a quote, a $ or a backtick cannot break out of
-    # the assignment (v0.4.8, pass 4).
+    # in the dispatcher (TOOLING_HOME="...") and a Python
+    # string in commit-msg: escape the four characters that
+    # stay special in the shell form, so a checkout path
+    # containing a quote, a $ or a backtick cannot break out
+    # of the assignment (v0.4.8, pass 4).
     baked_path = os.path.abspath(tooling)
     for ch in ("\\", '"', "$", "`"):
         baked_path = baked_path.replace(ch, "\\" + ch)
-    baked = src_text.replace("__TOOLING_HOME__", baked_path)
-    if os.path.exists(dst):
-        current = open(dst, encoding="utf-8").read()
-        if "repo-tooling pre-push dispatcher" not in current:
-            say("REFUSED: .git/hooks/pre-push exists and is not the "
-                "repo-tooling dispatcher — merge it by hand, not replaced")
-            return "refused"
-        if current == baked:
-            say("pre-push hook unchanged")
-            return "unchanged"
-    with open(dst, "w", encoding="utf-8") as fh:
-        fh.write(baked)
-    os.chmod(dst, 0o755)
-    say("installed .git/hooks/pre-push (dispatcher)")
-    return "installed"
 
+    def _install_one(name, marker, label):
+        dst = os.path.join(hooks_dir, name)
+        src_text = open(os.path.join(tooling, "hooks", name),
+                        encoding="utf-8").read()
+        if name == "commit-msg":
+            # Python string literal: repr() quoting, not the
+            # shell escaping above.
+            baked = src_text.replace(
+                '"__TOOLING_HOME__"',
+                repr(os.path.abspath(tooling)))
+        else:
+            baked = src_text.replace("__TOOLING_HOME__",
+                                     baked_path)
+        if os.path.exists(dst):
+            current = open(dst, encoding="utf-8").read()
+            if marker not in current:
+                say(f"REFUSED: .git/hooks/{name} exists and "
+                    f"is not the {label} — merge it by "
+                    "hand, not replaced")
+                return "refused"
+            if current == baked:
+                say(f"{name} hook unchanged")
+                return "unchanged"
+        with open(dst, "w", encoding="utf-8") as fh:
+            fh.write(baked)
+        os.chmod(dst, 0o755)
+        say(f"installed .git/hooks/{name} ({label})")
+        return "installed"
+
+    status = _install_one("pre-push",
+                          "repo-tooling pre-push dispatcher",
+                          "dispatcher")
+    # commit-msg (v0.6.3, R11): the type-prefix menu at
+    # commit time. A foreign commit-msg hook refuses loudly
+    # but does not change init's verdict — the GATE is the
+    # pre-push dispatcher; this hook is adherence help.
+    _install_one("commit-msg", "repo-tooling commit-msg hook",
+                 "type-prefix menu")
+    return status
 
 def _ask(prompt):
     """One interactive answer, or None when the input ENDED
@@ -1721,6 +1756,19 @@ ENV_TOOLS = [
     ("zizmor", ["zizmor", "--version"], "Actions workflow security lint"),
     ("actionlint", ["actionlint", "--version"], "Actions workflow lint"),
     ("check-merge-conflict", ["check-merge-conflict", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("detect-private-key", ["detect-private-key", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("check-json", ["check-json", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("check-yaml", ["check-yaml", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("check-toml", ["check-toml", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("trailing-whitespace-fixer",
+     ["trailing-whitespace-fixer", "--help"],
+     "file hygiene (pre-commit-hooks package)"),
+    ("end-of-file-fixer", ["end-of-file-fixer", "--help"],
      "file hygiene (pre-commit-hooks package)"),
     ("python3", ["python3", "--version"], "renderer + checks runtime"),
 ]
@@ -3567,6 +3615,18 @@ def cmd_uninstall(tooling, repo):
             say("left alone: .git/hooks/pre-push exists but is "
                 "not the repo-tooling dispatcher — it isn't ours "
                 "to remove")
+    cm_hook = os.path.join(git_dir, "hooks", "commit-msg")
+    if os.path.exists(cm_hook):
+        text = open(cm_hook, encoding="utf-8",
+                    errors="replace").read()
+        if "repo-tooling commit-msg hook" in text:
+            os.remove(cm_hook)
+            removed.append(".git/hooks/commit-msg (the "
+                           "type-prefix menu)")
+        else:
+            say("left alone: .git/hooks/commit-msg exists "
+                "but is not repo-kit's — it isn't ours to "
+                "remove")
     ovr = os.path.join(git_dir, "repokit-override.json")
     if os.path.exists(ovr):
         os.remove(ovr)

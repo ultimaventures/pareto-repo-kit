@@ -72,8 +72,8 @@ Setup installs a plain `repo-kit` command into `~/.local/bin` (the same folder t
   default to yes; answer `n` to any you don't want. Skip everything
   now if you like: re-running setup later offers to add to the
   list, so you can add your details whenever you're ready.
-- **Install the missing check tools now? [Y/n]** — the nine small
-  programs the checks use. Yes (Enter) downloads them, pinned to
+- **Install the missing check tools now? [Y/n]** — the nine small tool packages
+  the checks use. Yes (Enter) downloads them, pinned to
   exact versions and verified by checksum, into `~/.local/bin`.
   No leaves them missing; setup prints the one command that installs
   them later. They are free, need no account, and the checks
@@ -257,7 +257,7 @@ inside this checkout) or, for CI, one workflow line:
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
 | Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`, `--fresh-reviewer`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
 | Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.2` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.3` |
 
 ## The pieces
 
@@ -273,7 +273,7 @@ inside this checkout) or, for CI, one workflow line:
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.2`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.3`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target

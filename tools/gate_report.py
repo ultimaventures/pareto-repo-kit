@@ -604,6 +604,115 @@ def _selfmod_label(path):
             or "")
 
 
+# One-step remedy per check for the end summary (v0.6.3,
+# owner ruling R11): a failure the user must scroll a
+# hundred lines to identify is unfinished work. The summary
+# is the LAST thing the report prints — setup-banner style —
+# hard failures first with a fix line each, then warnings
+# grouped by check, then the advisory count.
+_FIX_LINES = {
+    "patterns": "remove the matched text from the range "
+                "(findings above name file and line), "
+                "re-commit, re-push",
+    "gitleaks": "remove/rotate the leaked secret named "
+                "above; history rewrite if it was real",
+    "hygiene": "fix the files named above (or run "
+               "`repo-kit install-tools` if a hygiene tool "
+               "could not run), re-commit, re-push",
+    "shellcheck": "fix the shell findings above, re-push",
+    "repo-checks": "make the repo's own declared checks "
+                   "pass, re-push",
+    "osv-scanner": "upgrade/remove the vulnerable "
+                   "dependency named above, re-push",
+    "duplication": "see findings above, re-push",
+    "complexity": "see findings above, re-push",
+    "sast": "fix or justify the findings above, re-push",
+    "hadolint": "fix the Dockerfile findings above, "
+                "re-push",
+    "typos": "fix the spellings above (or bless a real "
+             "word in _typos.toml), re-push",
+    "codeowners": "a non-owner PR edited CODEOWNERS — the "
+                  "owner reviews that diff explicitly and "
+                  "merges via bypass, or the edit is "
+                  "dropped from the PR",
+}
+
+
+def end_summary(records, items, adopt_failed=False):
+    """The unmissable closing summary (v0.6.3). RECORDS and
+    ITEMS are render_report's own inputs; this observes,
+    never gates."""
+    def _dedup(names):
+        seen, out = set(), []
+        for n in names:
+            if n not in seen:
+                seen.add(n)
+                out.append(n)
+        return out
+    failed = _dedup([n for n, st, _r in records
+                     if st == "failed"])
+    if adopt_failed and "repo-checks" not in failed:
+        failed.append("repo-checks")
+    advisory = _dedup([n for n, st, _r in records
+                       if st == "advisory-with-findings"
+                       and n not in failed])
+    skipped = [(n, r) for n, st, r in records
+               if st == "skipped" and n not in failed
+               and n not in advisory]
+    _seen_skip = set()
+    skipped = [(n, r) for n, r in skipped
+               if not (n in _seen_skip
+                       or _seen_skip.add(n))]
+    warn_items = [it for it in items
+                  if it.get("class") in ("security",
+                                         "attention")]
+    bar = "!" * 64
+    out = [bar]
+    if failed:
+        out.append(f"repo-kit gate — FAILURES NEEDING "
+                   f"ATTENTION ({len(failed)}): "
+                   + ", ".join(failed))
+        for name in failed:
+            fix = _FIX_LINES.get(
+                name, "see the findings above, fix, "
+                      "re-push")
+            out.append(f"  FAILED: {name}")
+            out.append(f"    Fix: {fix}")
+    else:
+        out.append("repo-kit gate — no hard failures")
+    if warn_items:
+        by_check = {}
+        for it in warn_items:
+            by_check.setdefault(it.get("check") or "gate",
+                                []).append(it)
+        out.append(f"  Warnings/flags ({len(warn_items)} "
+                   "item(s), grouped):")
+        for check in sorted(by_check,
+                            key=lambda c: (
+                                CANONICAL_CHECKS.index(c)
+                                if c in CANONICAL_CHECKS
+                                else len(CANONICAL_CHECKS))):
+            group = by_check[check]
+            out.append(f"    [{_display(check)}] "
+                       f"{len(group)} item(s) — first: "
+                       f"{_display(group[0].get('text', ''))[:160]}")
+    if advisory:
+        out.append(f"  Advisory-with-findings "
+                   f"({len(advisory)}): "
+                   + ", ".join(advisory)
+                   + " — findings reported, push not "
+                     "stopped (downgraded in this repo)")
+    if skipped:
+        out.append(f"  Skipped ({len(skipped)}): "
+                   + ", ".join(n for n, _r in skipped)
+                   + " — reasons in the report above")
+    if failed:
+        out.append("Fix the failure(s) above and re-push; "
+                   "advisory warnings never stop a push.")
+    out.append(bar)
+    return out
+
+
 def render_report(repo, range_expr, records, items, mode,
                   profile, pins, pr_slots, producer,
                   adopt_failed=False, selfmod_paths=None):
@@ -754,6 +863,11 @@ def render_report(repo, range_expr, records, items, mode,
         out.append("report:   verification: ran")
     out.append("report: stamp-json: "
                + json.dumps(stamp, separators=(",", ":")))
+    # The end summary prints AFTER the stamp-json line so it
+    # is the last thing on screen (v0.6.3, R11) — parsers
+    # read the stamp-json line by prefix, position-free.
+    out.extend(end_summary(records, items,
+                           adopt_failed=adopt_failed))
     return "\n".join(out)
 
 
