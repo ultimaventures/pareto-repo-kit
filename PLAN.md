@@ -6287,3 +6287,21 @@ ns-69 — Finding disposition is a
   authorized the full test-writer
   -> builder -> clean-room reviewer
   loop to run overnight, 2026-12-09.
+
+ns-70 — v0.6.2 cold-setup fix round (2026-12-14, from
+the R6 cold Mac acceptance run): stock-macOS Python
+3.9.6 provisioning (validated tar extraction fallback
+when tarfile lacks the data filter; pip
+--break-system-packages only with the EXTERNALLY-MANAGED
+marker), post-setup banner failure report, rechecked
+still-missing summary, context-aware subcommand footers
+inside setup, pattern-list append flow (dedup, count +
+categories report; --force still replaces; names
+question widened to companies/organizations), plain
+repo-kit shim into the tools dir, gate PATH fallback
+(install dir appended, PATH wins; agent mode reads the
+dir only from enforced.env), README quick-start landing
+(help route: GitHub Issues, best-effort), dogfood
+seeding (CODERABBIT-SETUP.md + gitignore block refresh).
+Still queued: thin shim, no prompt deadline in personal
+mode, decline stops the whole push.

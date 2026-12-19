@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import time
@@ -84,6 +85,175 @@ def say(msg):
     print(f"repo-kit: {msg}", flush=True)
 
 
+GATE_TOOL_NAMES = ["gitleaks", "shellcheck", "osv-scanner",
+                   "jscpd", "lizard", "opengrep", "hadolint",
+                   "typos", "check-merge-conflict"]
+
+
+def _tools_dir():
+    """The provisioner install dir: $REPOKIT_TOOLS_DIR or
+    ~/.local/bin (v0.6.2). One definition, used by the
+    provisioner, the shim, and missing-tool detection."""
+    return os.environ.get("REPOKIT_TOOLS_DIR") or os.path.join(
+        os.path.expanduser("~"), ".local", "bin")
+
+
+def _which_tool(name):
+    """PATH-first tool lookup with the provisioner install
+    dir as fallback (v0.6.2): a user-installed version on
+    PATH wins; a tool setup installed into ~/.local/bin is
+    found even when that dir is not on PATH (stock macOS).
+    The dispatcher appends the same dir to PATH for the
+    check scripts, so detection and the gate agree."""
+    found = shutil.which(name)
+    if found:
+        return found
+    cand = os.path.join(_tools_dir(), name)
+    if os.path.isfile(cand) and os.access(cand, os.X_OK):
+        return cand
+    return None
+
+
+def _missing_gate_tools():
+    return [n for n in GATE_TOOL_NAMES if not _which_tool(n)]
+
+
+def _install_shim(tooling, dest=None):
+    """Install a plain `repo-kit` command into the tools dir
+    (v0.6.2): a symlink to this checkout's install/repo-kit,
+    so after setup the long path is never needed again.
+    Idempotent; a different file occupying the name is a
+    loud refusal, never an overwrite. Returns (ok, message).
+    """
+    dest = dest or _tools_dir()
+    target = os.path.join(os.path.abspath(tooling),
+                          "install", "repo-kit")
+    link = os.path.join(dest, "repo-kit")
+    try:
+        os.makedirs(dest, exist_ok=True)
+        if os.path.islink(link):
+            if os.path.realpath(link) == os.path.realpath(target):
+                return True, f"repo-kit shim already at {link}"
+            return False, (f"{link} is a symlink to "
+                           f"{os.readlink(link)}, not to this "
+                           "checkout — left alone; remove it "
+                           "and re-run setup to get the shim")
+        if os.path.exists(link):
+            return False, (f"{link} already exists and is not "
+                           "repo-kit's shim — left alone; move "
+                           "it aside and re-run setup")
+        os.symlink(target, link)
+    except OSError as exc:
+        return False, f"could not install the repo-kit shim at {link}: {exc}"
+    return True, (f"installed repo-kit shim -> {link} "
+                  "(plain `repo-kit` works when that folder "
+                  "is on your PATH)")
+
+
+# Pip package -> the gate entry points it provides. pip
+# --user installs entry points into the user-scheme scripts
+# dir (~/Library/Python/3.9/bin on stock macOS), NOT the
+# tools dir — so without links there, the gate fallback
+# and _which_tool never find them (v0.6.2 review Major 1).
+_PIP_ENTRY_POINTS = {
+    "pre-commit-hooks": ["check-merge-conflict"],
+    "lizard": ["lizard"],
+}
+
+
+def _user_scripts_dir():
+    """Where pip --user puts entry points for this Python:
+    the user scheme's scripts dir. Falls back to the
+    user-base bin when sysconfig has no such scheme."""
+    scheme = "nt_user" if os.name == "nt" else "posix_user"
+    try:
+        path = sysconfig.get_path("scripts", scheme=scheme)
+    except (KeyError, ValueError):
+        path = None
+    if path:
+        return path
+    import site
+    return os.path.join(site.getuserbase(),
+                        "Scripts" if os.name == "nt" else "bin")
+
+
+def _link_pip_entry_points(name, dest, scripts_dir=None):
+    """Symlink a pip package's gate entry points from the
+    user-scripts dir into the tools dir, so the fallback
+    lookup finds them. Same foreign-file refusal discipline
+    as the shim: idempotent for our own link, a different
+    file occupying the name is a loud refusal, never an
+    overwrite. Returns a list of (ok, message)."""
+    scripts_dir = scripts_dir or _user_scripts_dir()
+    results = []
+    for entry in _PIP_ENTRY_POINTS.get(name, []):
+        src = os.path.join(scripts_dir, entry)
+        link = os.path.join(dest, entry)
+        if not os.path.isfile(src):
+            results.append(
+                (False, f"{entry}: pip installed {name} but "
+                        f"no entry point at {src} — the gate "
+                        "cannot find it; check "
+                        "`python3 -m pip show -f "
+                        f"{name}`"))
+            continue
+        if os.path.abspath(scripts_dir) == \
+                os.path.abspath(dest):
+            results.append((True, f"{entry} already in the "
+                                  f"tools dir ({link})"))
+            continue
+        try:
+            os.makedirs(dest, exist_ok=True)
+            if os.path.islink(link):
+                if os.path.realpath(link) == \
+                        os.path.realpath(src):
+                    results.append(
+                        (True, f"{entry} link already at "
+                               f"{link}"))
+                    continue
+                results.append(
+                    (False, f"{link} is a symlink to "
+                            f"{os.readlink(link)}, not to "
+                            f"{src} — left alone; remove it "
+                            "and re-run `repo-kit "
+                            "install-tools`"))
+                continue
+            if os.path.exists(link):
+                results.append(
+                    (False, f"{link} already exists and is "
+                            f"not repo-kit's link to {src} "
+                            "— left alone; move it aside "
+                            "and re-run `repo-kit "
+                            "install-tools`"))
+                continue
+            os.symlink(src, link)
+        except OSError as exc:
+            results.append(
+                (False, f"could not link {entry} at {link}: "
+                        f"{exc}"))
+            continue
+        results.append((True, f"linked {entry} -> {link} "
+                              f"(entry point in "
+                              f"{scripts_dir})"))
+    return results
+
+
+def _print_tools_dir_path_note(dest):
+    """When the tools dir is not on PATH, print the export
+    line itself (v0.6.2 review Minor 4): the gate finds
+    the tools by fallback either way, but plain `repo-kit`
+    in the user's shell needs the dir on PATH, and setup
+    must say so on every path — decline and already-have
+    included — not only in the install-tools summary."""
+    if dest in os.environ.get("PATH", "").split(os.pathsep):
+        return
+    print("  note: the tools directory is not on your "
+          "PATH. The gate finds the tools there anyway "
+          "(fallback lookup); for plain `repo-kit` in "
+          "your shell, add it:")
+    print(f'export PATH="{dest}:$PATH"')
+
+
 def copy_if_absent(src, dst, label):
     if os.path.exists(dst):
         say(f"skip {label} (exists — project content is never overwritten)")
@@ -121,9 +291,15 @@ def merge_gitignore(tooling, repo):
         # the first re-run of init rewrote a .gitignore it had
         # created itself — init must be byte-stable on re-run
         # (ns-42: setup's detect-and-fill relies on it).
+        # Tail normalized to exactly one blank line after
+        # the block: the raw tail begins with the newline
+        # that ended the end-marker line, so "\n" + tail
+        # doubled the blank line whenever user content
+        # followed (v0.6.2 review nit).
         merged = ((head.rstrip("\n") + "\n\n")
                   if head.strip() else "") + block + \
-            (("\n" + tail) if tail.strip("\n") else "\n")
+            (("\n\n" + tail.lstrip("\n"))
+             if tail.strip() else "\n")
         action = "refreshed tooling block in"
     elif existing.strip():
         merged = existing.rstrip("\n") + "\n\n" + block + "\n"
@@ -385,7 +561,7 @@ def _git_out(repo, *a):
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def cmd_status(tooling, repo_dir=None):
+def cmd_status(tooling, repo_dir=None, in_setup=False):
     """Bare `repo-kit` (ns-42): the READ-ONLY status surface.
 
     A live-computed checklist across the three scopes — person/
@@ -456,9 +632,10 @@ def cmd_status(tooling, repo_dir=None):
               "files, no repo-kit.toml)")
         print("  [not checked] hosted: not checked — nothing "
               "is set up yet")
-        print()
-        print("Run `repo-kit setup` to start.")
-        print("Run `repo-kit --help` for the full command list.")
+        if not in_setup:
+            print()
+            print("Run `repo-kit setup` to start.")
+            print("Run `repo-kit --help` for the full command list.")
         return 0
     print("repo-kit status — where things stand (read-only; "
           "nothing was changed).")
@@ -584,9 +761,10 @@ def cmd_status(tooling, repo_dir=None):
           "provision would apply. A ruleset being present "
           "would be reported as present, never as 'this repo "
           "is protected'.")
-    print()
-    print("Run `repo-kit setup` to change any of this.")
-    print("Run `repo-kit --help` for the full command list.")
+    if not in_setup:
+        print()
+        print("Run `repo-kit setup` to change any of this.")
+        print("Run `repo-kit --help` for the full command list.")
     return 0
 
 
@@ -652,23 +830,53 @@ def _cmd_setup_legacy(tooling, args):
     return rc
 
 
+def _print_setup_failures(failures):
+    """The post-setup failure report (v0.6.2, owner ruling
+    from the cold Mac run): every failure setup hit is
+    REPRINTED at the very end, banner-formatted, with its
+    fix — mid-stream FAILED lines scroll past, and a closing
+    Note: among notes buries them. failures is a list of
+    (what, fix) pairs."""
+    if not failures:
+        return
+    print()
+    print("!" * 64)
+    print("repo-kit setup — FAILURES NEEDING ATTENTION "
+          f"({len(failures)}):")
+    for what, fix in failures:
+        print(f"  FAILED: {what}")
+        print(f"    Fix: {fix}")
+    print("Everything else setup attempted completed. "
+          "Re-running `repo-kit setup` after a fix picks up "
+          "what is still open.")
+    print("!" * 64)
+
+
 def _cmd_setup_door(tooling, args):
     """The detect-and-fill door. Person scope: the pattern
-    interview runs only when the tooling checkout has no
-    pattern list (present = skip; changing it stays --force /
-    editing the file). Repo scope (a named repo, or an
-    interactive run): not a git repo -> init's git-init step;
-    kit not installed -> init's scaffolding + hook; then the
-    defaults offer, whose re-ask rule is unchanged (presented
-    on every setup run with current state shown). Hosted
-    scope: the separated section at the end (_setup_hosted).
-    The run opens and closes with the status checklist; the
-    closing teaches resumability."""
+    interview runs when the tooling checkout has no pattern
+    list; when one exists, an interactive run offers to ADD
+    to it (append-only, deduped — v0.6.2; --force replaces).
+    Repo scope (a named repo, or an interactive run): not a
+    git repo -> init's git-init step; kit not installed ->
+    init's scaffolding + hook; then the defaults offer,
+    whose re-ask rule is unchanged. Hosted scope: the
+    separated section at the end (_setup_hosted). The run
+    opens and closes with the status checklist; subcommand
+    next-step footers are context-aware inside setup
+    (v0.6.2) and every failure is reprinted in a banner
+    report at the very end."""
     repo = os.path.abspath(args.repo or ".")
     interactive = sys.stdin.isatty()
+    failures = []
     print("repo-kit setup — opening checklist:")
-    src = cmd_status(tooling, repo_dir=repo)
+    src = cmd_status(tooling, repo_dir=repo, in_setup=True)
     if src != 0:
+        failures.append(("the opening status checklist "
+                         "could not be read",
+                         "fix the error above, then re-run "
+                         "`repo-kit setup`"))
+        _print_setup_failures(failures)
         return src
     print()
     notes = []
@@ -677,34 +885,64 @@ def _cmd_setup_door(tooling, args):
         pattern_path = os.path.join(tooling,
                                     "patterns-relaxed.txt")
         if args.force or not os.path.exists(pattern_path):
-            prc = _setup_patterns(tooling, args)
+            prc = _setup_patterns(tooling, args, in_setup=True)
             if prc != 0:
+                failures.append(("the private pattern list "
+                                 "was not written",
+                                 "re-run `repo-kit setup` "
+                                 "in a terminal"))
+                _print_setup_failures(failures)
                 return prc
+        elif interactive:
+            answer = _ask("pattern list: found your existing "
+                          f"list at {pattern_path}. Add to "
+                          "it? [y/N] ")
+            if (answer or "").lower() in ("y", "yes"):
+                prc = _setup_patterns(tooling, args,
+                                      in_setup=True,
+                                      append=True)
+                if prc != 0:
+                    failures.append(("adding to the private "
+                                     "pattern list failed",
+                                     "re-run `repo-kit setup` "
+                                     "in a terminal"))
+                    _print_setup_failures(failures)
+                    return prc
+            else:
+                say("pattern list: left as-is (edit that "
+                    "file any time, or re-run with --force "
+                    "to replace it)")
         else:
             say("pattern list: already present at "
-                f"{pattern_path} — skipped (person answers "
-                "are never re-asked; edit that file, or "
-                "re-run with --force to replace it)")
+                f"{pattern_path} — skipped (edit that "
+                "file, re-run setup in a terminal to add "
+                "to it, or re-run with --force to "
+                "replace it)")
+        # The plain `repo-kit` shim (v0.6.2): person scope,
+        # local-only, no download — installed even under
+        # --no-tools, which opts out of downloads, not of
+        # setup leaving a working command behind.
+        shim_ok, shim_msg = _install_shim(tooling)
+        say(shim_msg)
+        # The export line on EVERY setup path (decline,
+        # already-have, --no-tools included): install-tools
+        # suppresses its own copy when setup drives it, so
+        # this prints exactly once.
+        _print_tools_dir_path_note(_tools_dir())
+        if not shim_ok:
+            failures.append(("the plain `repo-kit` command "
+                             "shim was not installed",
+                             shim_msg))
+            rc = 1
         # Tool provisioning (v0.6.1, person scope): when gate
         # tools are missing, offer the one-step remedy HERE.
-        # A person at the keyboard (interactive) is ASKED once,
-        # default yes, before anything is downloaded (review
-        # Minor 4, owner ruling) — including on a fully cold
-        # machine, since consent to install is the point.
-        # Scripted runs keep the established split: EVERY gate
-        # tool missing (a fresh machine, where a scripted first
-        # setup is exactly when provisioning matters) provisions
-        # unasked; partially provisioned names the remedy in
-        # the closing notes instead of downloading unasked.
-        # --no-tools opts out entirely and never prompts;
-        # the closing notes still name what is missing and
-        # the remedy, as the --no-tools help promises.
-        _gate_tool_names = ["gitleaks", "shellcheck",
-                            "osv-scanner", "jscpd", "lizard",
-                            "opengrep", "hadolint", "typos",
-                            "check-merge-conflict"]
-        _missing_tools = [n for n in _gate_tool_names
-                          if not shutil.which(n)]
+        # Interactive asks once, default yes (review Minor 4).
+        # Scripted: EVERY tool missing provisions unasked;
+        # partial names the remedy in the closing notes.
+        # --no-tools opts out and never prompts. Detection
+        # uses the PATH-first fallback lookup (v0.6.2), the
+        # same one the gate uses.
+        _missing_tools = _missing_gate_tools()
         if _missing_tools and not args.no_tools:
             _provision = None
             if interactive:
@@ -712,11 +950,6 @@ def _cmd_setup_door(tooling, args):
                     + ", ".join(_missing_tools) + ").")
                 _provision = _confirm_tool_install()
                 if not _provision:
-                    # Declining is the interactive equivalent
-                    # of --no-tools, not a failure: setup
-                    # carries on, exits 0, and the closing
-                    # notes name what is still missing and
-                    # the one-step remedy.
                     note = ("tools: provisioning declined — "
                             "gate tools are still missing ("
                             + ", ".join(_missing_tools)
@@ -726,12 +959,10 @@ def _cmd_setup_door(tooling, args):
                               "step.")
                     say(note)
                     notes.append(note)
-            elif len(_missing_tools) == len(_gate_tool_names):
+            elif len(_missing_tools) == len(GATE_TOOL_NAMES):
                 _provision = True
             if _provision:
                 if interactive:
-                    # The missing list was just printed above
-                    # the prompt; don't repeat it.
                     say("provisioning them now with "
                         "`repo-kit install-tools`:")
                 else:
@@ -740,17 +971,22 @@ def _cmd_setup_door(tooling, args):
                         + ") — provisioning them now with "
                           "`repo-kit install-tools`:")
                 trc = cmd_install_tools(
-                    tooling, argparse.Namespace(dry_run=False))
+                    tooling, argparse.Namespace(
+                        dry_run=False, in_setup=True))
                 if trc != 0:
-                    note = ("tools: PROVISIONING FAILED — "
-                            "`repo-kit install-tools` did not "
-                            "complete; some gate tools are "
-                            "still missing ("
-                            + ", ".join(_missing_tools)
-                            + "). Fix the failure above and "
-                              "re-run `repo-kit install-tools`.")
-                    say(note)
-                    notes.append(note)
+                    # Recheck reality (v0.6.2): the summary
+                    # names only tools STILL missing, never
+                    # the pre-install list.
+                    still = _missing_gate_tools()
+                    what = ("gate tool provisioning did not "
+                            "complete"
+                            + (f" — still missing: "
+                               f"{', '.join(still)}"
+                               if still else ""))
+                    failures.append(
+                        (what, "fix the install failure "
+                               "above, then re-run "
+                               "`repo-kit install-tools`"))
                     rc = 1
             elif not interactive:
                 notes.append(
@@ -760,9 +996,6 @@ def _cmd_setup_door(tooling, args):
                       "them all, pinned and sha256-verified, "
                       "in one step")
         elif _missing_tools:
-            # --no-tools with tools missing: no prompt, no
-            # download — but the remedy is named in the
-            # closing notes, as the help text promises.
             notes.append(
                 "tools: gate tools are missing ("
                 + ", ".join(_missing_tools)
@@ -772,8 +1005,15 @@ def _cmd_setup_door(tooling, args):
                   "one step")
         if args.repo is not None or interactive:
             if not _kit_installed(repo):
-                irc = cmd_init(tooling, repo)
+                irc = cmd_init(tooling, repo, in_setup=True)
                 if irc != 0:
+                    failures.append(
+                        ("installing the kit in this repo "
+                         "did not complete (the pre-push "
+                         "gate may not be in place)",
+                         "follow the next steps above, "
+                         "then re-run `repo-kit setup`"))
+                    _print_setup_failures(failures)
                     return irc
             else:
                 say("kit: already installed in this repo "
@@ -784,6 +1024,11 @@ def _cmd_setup_door(tooling, args):
             else:
                 orc = _cmd_defaults_offer(repo, args)
                 if orc != 0:
+                    failures.append(
+                        ("the project defaults offer did "
+                         "not complete",
+                         "re-run `repo-kit setup`"))
+                    _print_setup_failures(failures)
                     return orc
         else:
             notes.append(
@@ -798,14 +1043,21 @@ def _cmd_setup_door(tooling, args):
                                     interactive)
         notes += hnotes
         if hrc != 0:
+            failures.append(
+                ("the hosted setup section did not "
+                 "complete",
+                 "fix the error above, then re-run "
+                 "`repo-kit setup` (or `repo-kit "
+                 "provision` directly)"))
             rc = hrc
     print()
     print("repo-kit setup — closing checklist:")
-    cmd_status(tooling, repo_dir=repo)
+    cmd_status(tooling, repo_dir=repo, in_setup=True)
     for note in notes:
         print(f"  Note: {note}")
     print("  Run `repo-kit setup` again any time — it picks "
           "up what's still open.")
+    _print_setup_failures(failures)
     return rc
 
 
@@ -1226,12 +1478,14 @@ def _offer_apply_and_close(repo, langs, adopt):
     return 0
 
 
-def _setup_patterns(tooling, args):
+def _setup_patterns(tooling, args, in_setup=False,
+                    append=False):
     out = os.path.join(tooling, "patterns-relaxed.txt")
-    if os.path.exists(out) and not args.force:
+    if os.path.exists(out) and not args.force and not append:
         say("patterns-relaxed.txt already exists in the tooling "
             "checkout — refusing to overwrite it. Edit it directly, "
-            "or re-run with --force to replace it.")
+            "re-run setup in a terminal to add to it, or re-run "
+            "with --force to replace it.")
         return 1
     user = getpass.getuser()
     # ANY answer given as a flag — including the --no-* flags —
@@ -1250,7 +1504,10 @@ def _setup_patterns(tooling, args):
     want_gmail, want_tailnet, want_paths = (
         not args.no_gmail, not args.no_tailnet, not args.no_paths)
     if interactive:
-        print("repo-kit setup — your private pattern list.")
+        print("repo-kit setup — your private pattern list"
+              + (" (adding to the existing list; Enter skips, "
+                 "nothing existing is removed)" if append
+                 else "") + ".")
         print("Answer what applies; press Enter to skip a question. "
               "Values become patterns in patterns-relaxed.txt "
               "(tooling root, git-ignored). Nothing is uploaded "
@@ -1261,16 +1518,19 @@ def _setup_patterns(tooling, args):
                 "Domains you own, to block any address at them "
                 "(comma-separated): "),
             _ask("Also block ANY @gmail.com address in your "
-                 "repos? [Y/n] "),
+                 "repos? " + ("[y/N] " if append else "[Y/n] ")),
             _ask_list(
                 "Your usernames/handles on other services "
                 "(comma-separated): "),
             _ask_list(
-                "Names unique to your setup — cloud project IDs, "
+                "Names unique to your setup — companies or "
+                "organizations you own, cloud project IDs, "
                 "drive or server names (comma-separated): "),
             _ask(f"Block your home paths (/Users/{user}/ and "
-                 f"/home/{user}/)? [Y/n] "),
-            _ask("Block Tailscale tailnet names? [Y/n] "),
+                 f"/home/{user}/)? "
+                 + ("[y/N] " if append else "[Y/n] ")),
+            _ask("Block Tailscale tailnet names? "
+                 + ("[y/N] " if append else "[Y/n] ")),
             _ask("A sops age PUBLIC key (age1…), if you use "
                  "one — it is an identifier uniquely yours "
                  "(Enter to skip): "),
@@ -1292,9 +1552,17 @@ def _setup_patterns(tooling, args):
             return 2
         (emails, domains, gmail_a, handles, names, paths_a,
          tailnet_a, age_a) = answers
-        want_gmail = gmail_a.lower() not in ("n", "no")
-        want_paths = paths_a.lower() not in ("n", "no")
-        want_tailnet = tailnet_a.lower() not in ("n", "no")
+        if append:
+            # Append mode: Enter skips — the broad catch-all
+            # patterns are already listed or deliberately absent;
+            # only an explicit yes adds them.
+            want_gmail = gmail_a.lower() in ("y", "yes")
+            want_paths = paths_a.lower() in ("y", "yes")
+            want_tailnet = tailnet_a.lower() in ("y", "yes")
+        else:
+            want_gmail = gmail_a.lower() not in ("n", "no")
+            want_paths = paths_a.lower() not in ("n", "no")
+            want_tailnet = tailnet_a.lower() not in ("n", "no")
         age_key = age_a or None
 
     lines = ["# patterns-relaxed.txt — MY private pattern list.",
@@ -1310,6 +1578,7 @@ def _setup_patterns(tooling, args):
              "# to this file's — never instead of them, so the two",
              "# files cannot drift apart.", ""]
     pats = []
+    sections = []
 
     def add(section, values):
         if values:
@@ -1317,6 +1586,7 @@ def _setup_patterns(tooling, args):
             lines.extend(values)
             lines.append("")
             pats.extend(values)
+            sections.append((section, list(values)))
 
     add("Email addresses (mine)",
         [re.escape(e) for e in emails])
@@ -1325,7 +1595,7 @@ def _setup_patterns(tooling, args):
     if want_gmail:
         add("Webmail catch-all", [r"[\w.+-]+@gmail\.com"])
     add("Handles / usernames", [re.escape(h) for h in handles])
-    add("My infrastructure names (cloud projects, drives, servers)",
+    add("My names (companies/organizations, cloud projects, drives, servers)",
         [re.escape(n) for n in names])
     if want_paths:
         add("My machine paths",
@@ -1347,6 +1617,42 @@ def _setup_patterns(tooling, args):
         for b in bad:
             print(f"  {b}")
         return 1
+    if append:
+        # Append-only (v0.6.2): dedup against the existing
+        # pattern lines, append the new ones under one dated
+        # section header, report count + categories — never
+        # the values. The file keeps its 0600 mode.
+        existing_lines = open(out, encoding="utf-8").read() \
+            .splitlines()
+        existing = {ln.strip() for ln in existing_lines
+                    if ln.strip()
+                    and not ln.strip().startswith("#")}
+        added = []
+        added_sections = []
+        for section, values in sections:
+            fresh = [v for v in values if v not in existing
+                     and v not in added]
+            if fresh:
+                added.extend(fresh)
+                added_sections.append(section)
+        if not added:
+            say("pattern list: nothing new to add — every "
+                "answer was already in the list (or skipped); "
+                "the file is unchanged")
+            return 0
+        with open(out, "a", encoding="utf-8") as fh:
+            if existing_lines and existing_lines[-1].strip():
+                fh.write("\n")
+            fh.write("# Added by `repo-kit setup` "
+                     "(append; categories: "
+                     + ", ".join(added_sections) + ")\n")
+            for pat in added:
+                fh.write(pat + "\n")
+        os.chmod(out, 0o600)
+        say(f"pattern list: added {len(added)} new "
+            f"pattern(s) ({', '.join(added_sections)}) to "
+            f"{out}; nothing existing was removed")
+        return 0
     # The list is the user's most identifying file — written
     # 0600 like enforced.env (v0.4.8, pass 4: this was a plain
     # open(), leaving the umask's default, usually world-readable).
@@ -1381,10 +1687,18 @@ def _setup_patterns(tooling, args):
     print("  them, so the two can't drift). Both lists are local-only:")
     print("  the pattern check runs at pre-push time on this machine")
     print("  and never in CI (v0.4.9), so neither is ever uploaded.")
-    print("  Next step: run `repo-kit provision OWNER/REPO` for each "
-          "project")
-    print("  repo to apply the GitHub setup standard (settings,")
-    print("  ruleset, Pages) — the pattern list plays no part in it.")
+    if in_setup:
+        print("  Setup continues from here — the hosted section "
+              "at the end")
+        print("  offers the GitHub setup standard; nothing else "
+              "to run.")
+    else:
+        print("  Next step: run `repo-kit provision OWNER/REPO` "
+              "for each project")
+        print("  repo to apply the GitHub setup standard "
+              "(settings,")
+        print("  ruleset, Pages) — the pattern list plays no "
+              "part in it.")
     print("=" * 64)
     return 0
 
@@ -1428,7 +1742,7 @@ def cmd_env(tooling, args):
     else:
         print("  mode: personal (no agent-mode marker)")
     for name, cmd, role in ENV_TOOLS:
-        path = shutil.which(cmd[0])
+        path = _which_tool(cmd[0])
         if not path:
             print(f"  MISSING  {name} ({role}) — a coverage gap: "
                   "the push asks on the terminal and fails closed "
@@ -1436,7 +1750,8 @@ def cmd_env(tooling, args):
                   "item 12)")
             continue
         try:
-            out = subprocess.run(cmd, capture_output=True, text=True,
+            out = subprocess.run([path] + cmd[1:],
+                                 capture_output=True, text=True,
                                  timeout=10)
             ver = (out.stdout or out.stderr).strip().splitlines()
             ver = ver[0] if ver else "ok"
@@ -1689,14 +2004,73 @@ def _probe_reports_version(name, version):
         if tool_name == name:
             probe = cmd
             break
-    if probe is None or not shutil.which(probe[0]):
+    if probe is None:
+        return False
+    # Resolve through the fallback lookup, like cmd_env:
+    # a tool only in the tools dir must probe THAT binary,
+    # not fail (or run a different one) by bare name.
+    path = _which_tool(probe[0])
+    if not path:
         return False
     try:
-        out = subprocess.run(probe, capture_output=True,
+        out = subprocess.run([path] + probe[1:],
+                             capture_output=True,
                              text=True, timeout=10)
     except Exception:  # noqa: BLE001 — a failed probe is not current
         return False
     return version in f"{out.stdout or ''}\n{out.stderr or ''}"
+
+
+def _extract_tar_validated(tar, dest, name):
+    """Manual equivalent of tarfile's "data" filter for
+    Pythons that lack it (stock macOS 3.9.6). Every member
+    is validated BEFORE any extraction: only regular files
+    and directories, relative paths that stay inside dest,
+    no symlinks/hardlinks/devices/fifos. One bad member
+    refuses the whole archive."""
+    members = tar.getmembers()
+    dest_abs = os.path.abspath(dest)
+    for m in members:
+        if not (m.isfile() or m.isdir()):
+            raise OSError(
+                f"the archive for {name} contains a "
+                f"non-file member ({m.name!r}) — refusing "
+                "to extract it")
+        if os.path.isabs(m.name):
+            raise OSError(
+                f"the archive for {name} contains an "
+                f"absolute path ({m.name!r}) — refusing "
+                "to extract it")
+        target = os.path.abspath(os.path.join(dest_abs, m.name))
+        if target != dest_abs and not target.startswith(
+                dest_abs + os.sep):
+            raise OSError(
+                f"the archive for {name} contains a path "
+                f"escaping the extraction dir ({m.name!r}) "
+                "— refusing to extract it")
+    for m in members:
+        target = os.path.join(dest_abs, m.name)
+        if m.isdir():
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        src = tar.extractfile(m)
+        if src is None:
+            raise OSError(
+                f"the archive for {name}: cannot read "
+                f"member {m.name!r}")
+        with src, open(target, "wb") as fh:
+            shutil.copyfileobj(src, fh)
+
+
+def _pip_break_system_packages():
+    """True only when this Python is externally managed
+    (PEP 668 marker beside the stdlib) — the one case
+    --break-system-packages is needed. Older pips (stock
+    macOS) reject the flag outright (v0.6.2)."""
+    stdlib = sysconfig.get_path("stdlib")
+    return bool(stdlib) and os.path.exists(
+        os.path.join(stdlib, "EXTERNALLY-MANAGED"))
 
 
 def _install_downloaded(name, downloaded, inner, dest):
@@ -1713,16 +2087,14 @@ def _install_downloaded(name, downloaded, inner, dest):
                 try:
                     tar.extractall(tmp, filter="data")
                 except TypeError:
-                    # The "data" filter is the traversal
-                    # protection; without it (older Pythons)
-                    # extracting unfiltered is not an option —
-                    # refuse this tool, fail-closed like the
-                    # rest of this command.
-                    raise OSError(
-                        "this Python's tarfile has no 'data' "
-                        "extraction filter, so the archive "
-                        f"for {name} cannot be extracted "
-                        "safely — refusing to install it")
+                    # Stock macOS Python 3.9.6 has no "data"
+                    # filter (v0.6.2 cold-run finding). Same
+                    # safety, spelled out: validate every
+                    # member before extracting anything —
+                    # regular files and directories only, no
+                    # absolute paths, no .. traversal, no
+                    # links or devices.
+                    _extract_tar_validated(tar, tmp, name)
             want = inner.lstrip("./")
             found = None
             for dirpath, _dirnames, filenames in os.walk(tmp):
@@ -1755,8 +2127,7 @@ def cmd_install_tools(tooling, args):
     except ValueError as exc:
         say(f"install-tools: {exc}")
         return 1
-    dest = os.environ.get("REPOKIT_TOOLS_DIR") or os.path.join(
-        os.path.expanduser("~"), ".local", "bin")
+    dest = _tools_dir()
     if args.dry_run:
         print("repo-kit install-tools — DRY RUN: the plan "
               f"(nothing is downloaded or installed; destination "
@@ -1764,8 +2135,17 @@ def cmd_install_tools(tooling, args):
         for name, version, url, _sha, _inner in binary_plan:
             print(f"  {name} {version} — {url}")
         for name, version in pip_plan:
-            print(f"  {name} {version} — pip install --user "
-                  f"--break-system-packages {name}=={version}")
+            flag = (" --break-system-packages"
+                    if _pip_break_system_packages() else "")
+            entries = ", ".join(
+                _PIP_ENTRY_POINTS.get(name, []))
+            print(f"  {name} {version} — pip install --user"
+                  f"{flag} {name}=={version}, then link "
+                  f"its entry point(s) ({entries}) from "
+                  f"{_user_scripts_dir()} into {dest}")
+        print(f"  repo-kit shim — symlink "
+              f"{os.path.join(dest, 'repo-kit')} -> "
+              f"{os.path.join(os.path.abspath(tooling), 'install', 'repo-kit')}")
         return 0
     os.makedirs(dest, exist_ok=True)
     installed, skipped, failed = [], [], []
@@ -1811,17 +2191,36 @@ def cmd_install_tools(tooling, args):
               f"{os.path.join(dest, name)}")
         installed.append(name)
     for name, version in pip_plan:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--user",
-             "--break-system-packages", f"{name}=={version}"])
+        pip_cmd = [sys.executable, "-m", "pip", "install",
+                   "--user"]
+        if _pip_break_system_packages():
+            pip_cmd.append("--break-system-packages")
+        pip_cmd.append(f"{name}=={version}")
+        proc = subprocess.run(pip_cmd)
         if proc.returncode != 0:
             say(f"FAILED {name}: pip install of "
                 f"{name}=={version} failed (exit "
                 f"{proc.returncode})")
             failed.append(name)
+            continue
+        print(f"  installed {name} {version} (pip --user)")
+        # pip put the entry points in the user-scripts
+        # dir, not dest — link them into dest or the gate
+        # fallback never finds them (stock macOS).
+        link_failed = False
+        for link_ok, link_msg in _link_pip_entry_points(
+                name, dest):
+            say(link_msg)
+            if not link_ok:
+                link_failed = True
+        if link_failed:
+            failed.append(name)
         else:
-            print(f"  installed {name} {version} (pip --user)")
             installed.append(name)
+    shim_ok, shim_msg = _install_shim(tooling, dest)
+    say(shim_msg)
+    if not shim_ok:
+        failed.append("repo-kit shim")
     print("repo-kit install-tools — summary:")
     print(f"  installed: {', '.join(installed) if installed else 'none'}")
     print(f"  skipped (already current): "
@@ -1829,9 +2228,10 @@ def cmd_install_tools(tooling, args):
     if failed:
         print(f"  FAILED: {', '.join(failed)}")
     print(f"  destination: {dest}")
-    if dest not in os.environ.get("PATH", "").split(os.pathsep):
-        print("  the destination directory is not on your PATH — add it:")
-        print(f'export PATH="{dest}:$PATH"')
+    # Setup prints the export line itself, on every path;
+    # standalone install-tools prints it here.
+    if not getattr(args, "in_setup", False):
+        _print_tools_dir_path_note(dest)
     return 1 if failed else 0
 
 
@@ -2710,7 +3110,8 @@ def _seed_coderabbit(tooling, repo):
             "CODERABBIT-SETUP.md instead.")
 
 
-def cmd_init(tooling, repo, remote=None, coderabbit=False):
+def cmd_init(tooling, repo, remote=None, coderabbit=False,
+             in_setup=False):
     # Item P: make the repo first (when there isn't one) and
     # apply --remote BEFORE the seeding below — the
     # CODEOWNERS step further down reads the origin remote
@@ -2846,11 +3247,19 @@ def cmd_init(tooling, repo, remote=None, coderabbit=False):
             "steps: run `git init` here yourself, then "
             "re-run `repo-kit init` — re-running is safe.")
         return 1
-    say("done. Next: edit project.public.yaml + PLAN.md, then run "
-        "`repo-kit provision` — it applies the GitHub setup "
-        "standard (settings + ruleset) and, because this repo has "
-        "a dashboard workflow, sets Pages to source from GitHub "
-        "Actions. No manual repo settings remain.")
+    if in_setup:
+        say("done. Setup continues from here — its hosted "
+            "section offers the GitHub setup standard "
+            "(settings + ruleset + Pages); edit "
+            "project.public.yaml + PLAN.md when you are "
+            "ready. No manual repo settings remain.")
+    else:
+        say("done. Next: edit project.public.yaml + PLAN.md, "
+            "then run `repo-kit provision` — it applies the "
+            "GitHub setup standard (settings + ruleset) and, "
+            "because this repo has a dashboard workflow, sets "
+            "Pages to source from GitHub Actions. No manual "
+            "repo settings remain.")
     # Item P: a repo with no remote leaves the user one
     # step short of provision/push with no pointer at it —
     # answer "how do I add it later" in the tool itself.

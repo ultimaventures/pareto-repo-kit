@@ -12,6 +12,7 @@
 #           complexity report map coderabbit frontdoor advisory
 #           selfmod selfmodbuilder sast hadolint typos
 #           hadolintbuilder typosbuilder ns47fix v061 release061
+#           v062
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -39,6 +40,14 @@ for v in $(compgen -e); do
   case "$v" in REPOKIT_*) unset "$v" ;; esac
 done
 unset v
+# v0.6.2: the gate/setup tool lookup falls back to the
+# provisioner install dir (~/.local/bin by default) — point
+# it at an empty scratch dir so a developer machine's real
+# installed tools never leak into "engine missing" cases.
+# Cases exercising the fallback set REPOKIT_TOOLS_DIR
+# explicitly for that run.
+REPOKIT_TOOLS_DIR="$WORK/no-tools"; mkdir -p "$REPOKIT_TOOLS_DIR"
+export REPOKIT_TOOLS_DIR
 HAVE_SHELLCHECK=0; command -v shellcheck >/dev/null 2>&1 && HAVE_SHELLCHECK=1
 
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
@@ -4992,6 +5001,14 @@ section_frontdoor() {
   # status reads THAT checkout's pattern list, not the suite
   # checkout's.
   local T="$WORK/t-fd"
+  # Earlier sections may have installed a repo-kit shim (and
+  # pip entry-point links) into the suite-global tools dir,
+  # pointing at their fixture tooling; this section's fixture
+  # differs, so setup would loudly refuse the foreign shim
+  # and exit 1. Reset the shared dir to empty.
+  rm -f "$REPOKIT_TOOLS_DIR/repo-kit" \
+        "$REPOKIT_TOOLS_DIR/lizard" \
+        "$REPOKIT_TOOLS_DIR/check-merge-conflict"
   new_tooling "$T"
   RK2() { python3 "$T/install/repo-kit" "$@"; }
 
@@ -5124,14 +5141,14 @@ PYEOF
   local RY="$WORK/r-fdcr-yes"
   git init -q -b main "$RY"; git -C "$RY" config user.email t@t; git -C "$RY" config user.name t
   git -C "$RY" remote add origin https://github.com/someowner/somerepo.git
-  printf 'y\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RY --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
+  printf 'n\ny\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RY --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
   expect_rc 0 "frontdoor: interactive setup with no --coderabbit flag exits 0" $?
   expect_grep "frontdoor: the interactive door asks the CodeRabbit question" "$OUT" "Enable CodeRabbit"
   [ -f "$RY/.coderabbit.yaml" ] && ok "frontdoor: interactive yes seeds the CodeRabbit config" || bad "frontdoor: interactive yes seeds the CodeRabbit config"
   local RN="$WORK/r-fdcr-no"
   git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
   git -C "$RN" remote add origin https://github.com/someowner/somerepo.git
-  printf 'n\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RN --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
+  printf 'n\nn\nn\n' | GH_STUB_JSON='{"private": false}' PATH="$BIN:$PATH" script -qec "python3 $T/install/repo-kit setup $RN --tooling $T --no-defaults" /dev/null >"$OUT" 2>&1
   expect_rc 0 "frontdoor: interactive setup answered no exits 0" $?
   expect_grep "frontdoor: the no run was still asked" "$OUT" "Enable CodeRabbit"
   if [ ! -e "$RN/.coderabbit.yaml" ]; then ok "frontdoor: interactive no seeds nothing"; else bad "frontdoor: interactive no seeds nothing"; fi
@@ -5158,7 +5175,7 @@ EOF
   git init -q -b main "$RPR"; git -C "$RPR" config user.email t@t; git -C "$RPR" config user.name t
   git -C "$RPR" remote add origin https://github.com/someowner/somerepo.git
   : > "$WORK/gh-stub.log"
-  GH_STUB_LOG="$WORK/gh-stub.log" PATH="$BIN2:$PATH" RK2 setup "$RPR" --tooling "$T" --ci --no-defaults >"$OUT" 2>&1
+  GH_STUB_LOG="$WORK/gh-stub.log" PATH="$BIN2:$PATH" RK2 setup "$RPR" --tooling "$T" --ci --no-defaults </dev/null >"$OUT" 2>&1
   expect_rc 0 "frontdoor: setup --ci routes to provision and exits 0" $?
   expect_grep "frontdoor: the route names the parsed target and variant" "$OUT" "applying the GitHub setup standard to someowner/somerepo (ruleset variant A)"
   expect_grep "frontdoor: provision completes the standard" "$OUT" "done — someowner/somerepo matches the GitHub setup standard"
@@ -6896,6 +6913,7 @@ EOF
   git init -q -b main "$RS3N"; git -C "$RS3N" config user.email t@t; git -C "$RS3N" config user.name t
   : > "$CURL_LOG"
   v061_setup_pty "$RS3N" 'n
+n
 ' "$WORK/v061-tools-d2"
   expect_rc 0 "v061: declining the provisioning prompt still exits 0" $?
   expect_grep "v061: interactive setup asks before provisioning" "$OUT" "Install the missing gate tools now? \[Y/n\]"
@@ -6906,7 +6924,8 @@ EOF
   local RS3J="$WORK/r-v061-3d3"
   git init -q -b main "$RS3J"; git -C "$RS3J" config user.email t@t; git -C "$RS3J" config user.name t
   : > "$CURL_LOG"
-  v061_setup_pty "$RS3J" 'maybe
+  v061_setup_pty "$RS3J" 'n
+maybe
 n
 ' "$WORK/v061-tools-d3"
   expect_rc 0 "v061: junk-then-n at the provisioning prompt exits 0" $?
@@ -6918,7 +6937,8 @@ n
   local RS3Y="$WORK/r-v061-3d4"
   git init -q -b main "$RS3Y"; git -C "$RS3Y" config user.email t@t; git -C "$RS3Y" config user.name t
   : > "$CURL_LOG"
-  v061_setup_pty "$RS3Y" '
+  v061_setup_pty "$RS3Y" 'n
+
 ' "$WORK/v061-tools-d4"
   expect_grep "v061: interactive setup asks before provisioning (default-yes case)" "$OUT" "Install the missing gate tools now? \[Y/n\]"
   if [ -s "$CURL_LOG" ]; then ok "v061: a bare Enter at the provisioning prompt attempts the install"; else bad "v061: a bare Enter at the provisioning prompt attempts the install (curl never invoked)"; fi
@@ -7058,9 +7078,300 @@ PYEOF
   if [ "$md_before" = "$md_after" ]; then ok "v061: a repeat run leaves the README byte-identical"; else bad "v061: a repeat run leaves the README byte-identical"; fi
 }
 
+section_v062() {
+  # v0.6.2 cold-setup round (R6): stock-macOS provisioning,
+  # failure report + rechecked summary, context-aware
+  # footers, pattern append, repo-kit shim, gate PATH
+  # fallback.
+  local T="$WORK/t-v062"
+  new_tooling "$T"
+  local MINPATH="$WORK/minpath-v062"
+  make_minpath "$MINPATH"
+
+  # ---- tar fallback: validated extraction (unit).
+  python3 - "$T" "$WORK" >"$OUT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, io, os, sys, tarfile
+t, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v062", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v062", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+
+def mk_tar(path, members):
+    with tarfile.open(path, "w:gz") as tar:
+        for name, data, kind in members:
+            info = tarfile.TarInfo(name)
+            if kind == "link":
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/etc/passwd"
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+good = os.path.join(work, "v062-good.tar.gz")
+mk_tar(good, [("tool", b"#!/bin/sh\necho hi\n", "file")])
+dest = os.path.join(work, "v062-extract-good")
+os.makedirs(dest)
+with tarfile.open(good) as tar:
+    rk._extract_tar_validated(tar, dest, "tool")
+assert open(os.path.join(dest, "tool"), "rb").read() \
+    .startswith(b"#!/bin/sh")
+
+for label, members in [
+        ("traversal", [("../evil", b"x", "file")]),
+        ("absolute", [("/tmp/evil", b"x", "file")]),
+        ("symlink", [("tool", b"", "link")])]:
+    bad = os.path.join(work, f"v062-{label}.tar.gz")
+    mk_tar(bad, members)
+    d = os.path.join(work, f"v062-extract-{label}")
+    os.makedirs(d)
+    try:
+        with tarfile.open(bad) as tar:
+            rk._extract_tar_validated(tar, d, "tool")
+    except OSError:
+        pass
+    else:
+        raise AssertionError(f"{label} archive was extracted")
+    assert not os.listdir(d), f"{label}: partial extraction"
+print("TAR-FALLBACK-OK")
+PYEOF
+  expect_rc 0 "v062: validated tar extraction installs good archives, refuses traversal/absolute/symlink whole" $?
+  expect_grep "v062: the tar fallback unit ran" "$OUT" "TAR-FALLBACK-OK"
+
+  # ---- pip flag: only with the EXTERNALLY-MANAGED marker.
+  REPOKIT_TOOLS_DIR="$WORK/v062-tools-dry" PATH="$MINPATH" \
+    python3 "$T/install/repo-kit" install-tools --dry-run \
+      --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "v062: install-tools --dry-run exits 0" $?
+  expect_grep "v062: install-tools --dry-run plan names the repo-kit shim" "$OUT" "repo-kit shim — symlink"
+  expect_grep "v062: install-tools --dry-run plan names pip entry-point linking" "$OUT" "check-merge-conflict"
+  if python3 -c "import sysconfig,os,sys; sys.exit(0 if os.path.exists(os.path.join(sysconfig.get_path('stdlib'),'EXTERNALLY-MANAGED')) else 1)"; then
+    expect_grep "v062: externally-managed Python keeps --break-system-packages in the plan" "$OUT" "break-system-packages"
+  else
+    expect_no_grep "v062: non-externally-managed Python omits --break-system-packages from the plan" "$OUT" "break-system-packages"
+  fi
+
+  # ---- shim: create, idempotent, foreign file refused.
+  python3 - "$T" "$WORK" >"$OUT" 2>&1 <<'PYEOF'
+import importlib.machinery, importlib.util, os, sys
+t, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v062s", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v062s", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+dest = os.path.join(work, "v062-shimbin")
+ok, msg = rk._install_shim(t, dest)
+assert ok, msg
+link = os.path.join(dest, "repo-kit")
+assert os.path.islink(link)
+assert os.path.realpath(link) == os.path.realpath(
+    os.path.join(t, "install", "repo-kit"))
+ok, msg = rk._install_shim(t, dest)
+assert ok, msg
+dest2 = os.path.join(work, "v062-shimbin-foreign")
+os.makedirs(dest2)
+with open(os.path.join(dest2, "repo-kit"), "w") as fh:
+    fh.write("mine\n")
+ok, msg = rk._install_shim(t, dest2)
+assert not ok
+assert open(os.path.join(dest2, "repo-kit")).read() == "mine\n"
+print("SHIM-OK")
+PYEOF
+  expect_rc 0 "v062: shim installs, is idempotent, and refuses to overwrite a foreign file" $?
+  expect_grep "v062: the shim unit ran" "$OUT" "SHIM-OK"
+
+  # ---- setup failure report + rechecked still-missing +
+  # context-aware footers. Three tools pre-installed in the
+  # tools dir (fallback lookup finds them); the rest fail
+  # the hash check via stub curl. Non-interactive partial
+  # install would only note, so drive it under a pty and
+  # accept the provisioning prompt.
+  local CBIN="$WORK/v062-curlbin"; mkdir -p "$CBIN"
+  cat > "$CBIN/curl" <<'EOF'
+#!/bin/sh
+printf 'v062-fixture-bytes'
+EOF
+  chmod +x "$CBIN/curl"
+  local TD="$WORK/v062-tools-partial"; mkdir -p "$TD"
+  local tool
+  for tool in osv-scanner opengrep hadolint; do
+    printf '#!/bin/sh\necho 0.0.0\n' > "$TD/$tool"
+    chmod +x "$TD/$tool"
+  done
+  local RS="$WORK/r-v062-setup"
+  git init -q -b main "$RS"; git -C "$RS" config user.email t@t; git -C "$RS" config user.name t
+  printf 'n\ny\n' | env -u GITHUB_ACTIONS \
+    REPOKIT_TOOLS_DIR="$TD" PATH="$CBIN:$MINPATH" \
+    script -qec \
+    "python3 $T/install/repo-kit setup $RS --tooling $T --local-only --no-defaults" \
+    /dev/null >"$OUT" 2>&1
+  expect_rc 1 "v062: setup with failing provisioning exits 1" $?
+  expect_grep "v062: the failure report banner prints" "$OUT" "FAILURES NEEDING ATTENTION"
+  expect_grep "v062: the failure report names the fix" "$OUT" "re-run \`repo-kit install-tools\`"
+  expect_grep "v062: still-missing is rechecked (gitleaks named)" "$OUT" "still missing: gitleaks"
+  expect_no_grep "v062: still-missing excludes tools already installed (osv-scanner)" "$OUT" "still missing: gitleaks, shellcheck, osv-scanner"
+  expect_no_grep "v062: status footer suppressed inside setup" "$OUT" "Run \`repo-kit setup\` to change any of this"
+  expect_no_grep "v062: init provision next-step suppressed inside setup" "$OUT" "then run \`repo-kit provision\`"
+  if [ -L "$TD/repo-kit" ]; then ok "v062: setup installs the repo-kit shim into the tools dir"; else bad "v062: setup installs the repo-kit shim into the tools dir"; fi
+
+
+  # ---- pip entry points: linked from the user-scripts dir
+  # into the tools dir, discoverable via the fallback when
+  # the two dirs differ (stock macOS), foreign file refused;
+  # and the version probe resolves through the fallback.
+  python3 - "$T" "$WORK" >"$OUT" 2>&1 <<'PYEOF2'
+import importlib.machinery, importlib.util, os, sys
+t, work = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v062p", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v062p", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+scripts = os.path.join(work, "v062-user-scripts")
+dest = os.path.join(work, "v062-pip-tools")
+os.makedirs(scripts)
+for entry, ver in [("lizard", "1.26.1"),
+                   ("check-merge-conflict", "6.0.0")]:
+    with open(os.path.join(scripts, entry), "w") as fh:
+        fh.write("#!/bin/sh\necho %s\n" % ver)
+    os.chmod(os.path.join(scripts, entry), 0o755)
+for pkg in ("lizard", "pre-commit-hooks"):
+    results = rk._link_pip_entry_points(pkg, dest, scripts)
+    assert all(ok for ok, _ in results), results
+    results = rk._link_pip_entry_points(pkg, dest, scripts)
+    assert all(ok for ok, _ in results), results
+os.environ["PATH"] = "/usr/bin:/bin"
+os.environ["REPOKIT_TOOLS_DIR"] = dest
+for entry in ("lizard", "check-merge-conflict"):
+    found = rk._which_tool(entry)
+    assert found == os.path.join(dest, entry), (entry, found)
+assert rk._probe_reports_version("lizard", "1.26.1")
+dest2 = os.path.join(work, "v062-pip-tools-foreign")
+os.makedirs(dest2)
+with open(os.path.join(dest2, "lizard"), "w") as fh:
+    fh.write("mine\n")
+results = rk._link_pip_entry_points("lizard", dest2, scripts)
+assert not all(ok for ok, _ in results), results
+assert open(os.path.join(dest2, "lizard")).read() == "mine\n"
+print("PIP-LINK-OK")
+PYEOF2
+  expect_rc 0 "v062: pip entry points link into the tools dir and the fallback finds them" $?
+  expect_grep "v062: the pip-link unit ran" "$OUT" "PIP-LINK-OK"
+
+  # ---- export line on setup paths that never reach
+  # install-tools: provisioning declined, and all tools
+  # already present. Tools dir is not on PATH in either.
+  printf 'n\nn\n' | env -u GITHUB_ACTIONS \
+    REPOKIT_TOOLS_DIR="$TD" PATH="$CBIN:$MINPATH" \
+    script -qec \
+    "python3 $T/install/repo-kit setup $RS --tooling $T --local-only --no-defaults" \
+    /dev/null >"$OUT" 2>&1
+  expect_grep "v062: setup prints the PATH export line when provisioning is declined" "$OUT" "export PATH=\"$TD:"
+  local TD2="$WORK/v062-tools-all"; mkdir -p "$TD2"
+  for tool in gitleaks shellcheck osv-scanner jscpd lizard opengrep hadolint typos check-merge-conflict; do
+    printf '#!/bin/sh\necho 0.0.0\n' > "$TD2/$tool"
+    chmod +x "$TD2/$tool"
+  done
+  printf 'n\n' | env -u GITHUB_ACTIONS \
+    REPOKIT_TOOLS_DIR="$TD2" PATH="$CBIN:$MINPATH" \
+    script -qec \
+    "python3 $T/install/repo-kit setup $RS --tooling $T --local-only --no-defaults" \
+    /dev/null >"$OUT" 2>&1
+  expect_grep "v062: setup prints the PATH export line when all tools are already present" "$OUT" "export PATH=\"$TD2:"
+
+  # Standalone footers unchanged.
+  ( cd "$RS" && python3 "$T/install/repo-kit" ) >"$OUT" 2>&1
+  expect_grep "v062: standalone status keeps its setup footer" "$OUT" "Run \`repo-kit setup\` to change any of this"
+
+  # ---- pattern append flow (pty): existing list, add a
+  # handle that duplicates an existing line plus a new
+  # company name; dedup + report.
+  local TP="$WORK/t-v062-pat"; new_tooling "$TP"
+  local RP="$WORK/r-v062-pat"
+  git init -q -b main "$RP"; git -C "$RP" config user.email t@t; git -C "$RP" config user.name t
+  printf 'y\n\n\n\nswordfish\nExample Holdings Co\n\n\n\n' | \
+    env -u GITHUB_ACTIONS REPOKIT_TOOLS_DIR="$WORK/v062-tools-pat" \
+    PATH="$CBIN:$MINPATH" script -qec \
+    "python3 $TP/install/repo-kit setup $RP --tooling $TP --local-only --no-defaults --no-tools" \
+    /dev/null >"$OUT" 2>&1
+  expect_grep "v062: setup offers to add to the existing pattern list" "$OUT" "Add to it? \\[y/N\\]"
+  expect_grep "v062: append reports the added count" "$OUT" "added 1 new pattern"
+  expect_grep "v062: the company name was appended" "$TP/patterns-relaxed.txt" "Example"
+  local n
+  n=$(grep -c '^swordfish$' "$TP/patterns-relaxed.txt")
+  if [ "$n" = "1" ]; then ok "v062: append dedups against existing lines"; else bad "v062: append dedups against existing lines (got $n)"; fi
+
+  # ---- gate PATH fallback: fake gitleaks only in the tools
+  # dir, PATH minimal; the dispatcher appends the dir, so
+  # no gitleaks coverage gap.
+  local TG="$WORK/t-v062-gate"; new_tooling "$TG"
+  local RG="$WORK/r-v062-gate"
+  git init -q -b main "$RG"; git init -q --bare "$RG-remote.git"
+  git -C "$RG" config user.email t@t; git -C "$RG" config user.name t
+  git -C "$RG" remote add origin "$RG-remote.git"
+  echo clean > "$RG/a.txt"; commit "$RG" init
+  printf '#!/bin/sh\necho hello\n' > "$RG/run.sh"; commit "$RG" tip
+  local GTD="$WORK/v062-gate-tools"; mkdir -p "$GTD"
+  printf '#!/bin/sh\nexit 0\n' > "$GTD/gitleaks"; chmod +x "$GTD/gitleaks"
+  local HOOKF="$WORK/v062-pre-push.baked"
+  sed "s|__TOOLING_HOME__|$TG|g" "$TG/hooks/pre-push" > "$HOOKF"
+  chmod +x "$HOOKF"
+  local tip base refl
+  tip=$(git -C "$RG" rev-parse HEAD); base=$(git -C "$RG" rev-parse HEAD~1)
+  refl="refs/heads/main $tip refs/heads/main $base"
+  ( cd "$RG" && printf 'y\ny\ny\ny\ny\ny\ny\ny\n\n\n' \
+    | env -u GITHUB_ACTIONS PATH="$MINPATH" \
+        REPOKIT_TOOLS_DIR="$GTD" REFL="$refl" HOOKF="$HOOKF" \
+        script -qec \
+        'sh -c "printf \"%s\\n\" \"\$REFL\" | \"\$HOOKF\" origin local"' \
+        /dev/null ) >"$OUT" 2>&1
+  expect_rc 0 "v062: gate completes with gitleaks only in the tools dir" $?
+  expect_no_grep "v062: no gitleaks coverage gap when the fallback finds it" "$OUT" "Next steps: install gitleaks"
+
+  # ---- agent mode: a shell-exported REPOKIT_TOOLS_DIR is
+  # scrubbed (ADR-001) — the fake gitleaks there must NOT
+  # run; the check gaps instead.
+  local TA="$WORK/t-v062-agent"; new_tooling "$TA"
+  touch "$TA/hooks/enforced.marker"
+  local ATD="$WORK/v062-agent-tools"; mkdir -p "$ATD"
+  printf '#!/bin/sh\ntouch "%s/v062-agent-ran"\nexit 0\n' "$WORK" > "$ATD/gitleaks"
+  chmod +x "$ATD/gitleaks"
+  local HOOKA="$WORK/v062-pre-push.agent"
+  sed "s|__TOOLING_HOME__|$TA|g" "$TA/hooks/pre-push" > "$HOOKA"
+  chmod +x "$HOOKA"
+  ( cd "$RG" && printf 'y\ny\ny\ny\ny\ny\ny\ny\n\n\n' \
+    | env -u GITHUB_ACTIONS PATH="$MINPATH" \
+        REPOKIT_TOOLS_DIR="$ATD" REFL="$refl" HOOKF="$HOOKA" \
+        script -qec \
+        'sh -c "printf \"%s\\n\" \"\$REFL\" | \"\$HOOKF\" origin local"' \
+        /dev/null ) >"$OUT" 2>&1
+  if [ ! -e "$WORK/v062-agent-ran" ]; then ok "v062: agent mode ignores a shell-exported REPOKIT_TOOLS_DIR"; else bad "v062: agent mode ignores a shell-exported REPOKIT_TOOLS_DIR"; fi
+  expect_grep "v062: agent mode gaps on gitleaks instead of using the shell tools dir" "$OUT" "gitleaks not installed"
+
+  # ---- PATH wins over the tools dir when both have the
+  # tool (fallback is appended, never prepended).
+  local PBIN="$WORK/v062-pathbin"; mkdir -p "$PBIN"
+  printf '#!/bin/sh\ntouch "%s/v062-path-ran"\nexit 0\n' "$WORK" > "$PBIN/gitleaks"
+  chmod +x "$PBIN/gitleaks"
+  printf '#!/bin/sh\ntouch "%s/v062-toolsdir-ran"\nexit 0\n' "$WORK" > "$GTD/gitleaks"
+  chmod +x "$GTD/gitleaks"
+  ( cd "$RG" && printf 'y\ny\ny\ny\ny\ny\ny\ny\n\n\n' \
+    | env -u GITHUB_ACTIONS PATH="$PBIN:$MINPATH" \
+        REPOKIT_TOOLS_DIR="$GTD" REFL="$refl" HOOKF="$HOOKF" \
+        script -qec \
+        'sh -c "printf \"%s\\n\" \"\$REFL\" | \"\$HOOKF\" origin local"' \
+        /dev/null ) >"$OUT" 2>&1
+  expect_rc 0 "v062: gate completes with gitleaks on PATH and in the tools dir" $?
+  if [ -e "$WORK/v062-path-ran" ] && [ ! -e "$WORK/v062-toolsdir-ran" ]; then ok "v062: PATH gitleaks wins over the tools-dir fallback"; else bad "v062: PATH gitleaks wins over the tools-dir fallback"; fi
+}
+
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061 v062"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"

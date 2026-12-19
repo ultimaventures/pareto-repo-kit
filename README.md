@@ -9,6 +9,234 @@ several ways of being consumed — pick per piece, nothing forces the
 others. The toolkit's command is `repo-kit` (see `install/repo-kit`);
 the checkout folder may be named anything.
 
+## Quick start
+
+Repo-kit checks your work before it leaves your computer: every time
+you push to GitHub, it looks for leaked secrets and personal details,
+known-vulnerable dependencies, and a short list of common mistakes —
+and stops the push only when it finds something that matters.
+
+**Which reader are you?**
+
+- **New here** — stay on this page; you need nothing else to start.
+- **Changing a setting** — see [Power-user settings and overrides](#power-user-settings-and-overrides).
+- **Building an agent environment** — see [Agent mode](#two-modes-personal-and-agent).
+
+> **Before you start, three things worth knowing**
+>
+> 1. Repo-kit is installed once on your computer, then switched on
+>    **per project**. It never gates a project you didn't enrol.
+> 2. By default nothing leaves your computer. The hosted parts
+>    (GitHub CI, dashboard, optional CodeRabbit reviewer) are opt-in
+>    and setup asks before each one.
+> 3. Everything setup does can be undone from the same place —
+>    see [Getting out](#getting-out).
+
+### The first five minutes
+
+You need: a computer with `git` and Python 3, a terminal, and a
+project folder that already exists. To check the first two, type
+`git --version` and `python3 --version` — a version number from each
+means you're set; an error means install that one first (both are
+free from git-scm.com and python.org). A GitHub account is only
+needed for the optional hosted parts.
+
+**1. Get repo-kit.** Clone it once — that just means download a
+copy. This command creates the `~/dev-tools/repo-kit` folder for
+you; you don't need to make anything first:
+
+```sh
+git clone https://github.com/ultimaventures/pareto-repo-kit.git ~/dev-tools/repo-kit
+```
+
+**2. Run setup inside your project.** Setup is one command. It fills
+in what's missing, skips what's already done, and asks before it
+installs or changes anything:
+
+```sh
+cd your-project
+~/dev-tools/repo-kit/install/repo-kit setup
+```
+
+Setup installs a plain `repo-kit` command into `~/.local/bin` (the same folder the check tools go to), so the long path above is needed only for this first run — as long as that folder is on your PATH, which setup tells you how to check.
+
+**3. Answer the questions.** In order, setup asks:
+
+- **Your private pattern list** — your email addresses, domains you
+  own, usernames, and similar identifiers, so the checks can stop
+  them leaking into a public repo. Press Enter to skip any question.
+  The list is stored only on your computer and is never uploaded.
+  Three yes/no questions (block any `@gmail.com` address, block your
+  home-folder paths, block Tailscale names — Tailscale is a private
+  networking tool; if you don't use it, the default is still fine)
+  default to yes; answer `n` to any you don't want. Skip everything
+  now if you like: re-running setup later offers to add to the
+  list, so you can add your details whenever you're ready.
+- **Install the missing check tools now? [Y/n]** — the nine small
+  programs the checks use. Yes (Enter) downloads them, pinned to
+  exact versions and verified by checksum, into `~/.local/bin`.
+  No leaves them missing; setup prints the one command that installs
+  them later. They are free, need no account, and the checks
+  themselves never download anything when they run.
+  The checks find the tools in their install folder automatically;
+  you never edit your PATH for them.
+- **Your project's own commands** — if your project already declares
+  format/lint/build/test commands (lint just means automated
+  code-style checking), setup offers to adopt them into
+  `repo-kit.toml` so they run as part of the checks. Yes adopts,
+  no is remembered and not re-asked at push time. It also asks which
+  languages to set up defaults for; Enter keeps what's there,
+  `none` skips.
+- **Hosted parts, last and separate** — "Set up CI on your hosted
+  repo? [y/N]" (CI means the same checks running on GitHub after you
+  push) and, for public repos, "Enable CodeRabbit? [y/N]".
+  Both default to **no**. Saying no changes nothing on GitHub and
+  nothing about the local checks. You can turn either on later.
+
+**4. Check it worked.** Setup ends with a closing checklist. You're
+done when it shows `[found]` for your pattern list, a line starting
+`[found] pre-push hook: the repo-kit dispatcher is present at`
+(your hook's location follows), and the line "Run `repo-kit setup`
+again any time — it picks up what's still open." Re-running setup
+is always safe. From then on, plain `repo-kit` is the command — the
+long path in step 2 was only for the first run.
+
+Any time after that:
+
+- `repo-kit` on its own — read-only status: what's set up, where.
+  Changes nothing, asks nothing.
+- `repo-kit env` — tool status: which check tools are installed and
+  which mode you're in. Also read-only.
+
+### What happens when you push
+
+Pushing works the way it always did. Before anything is sent,
+repo-kit runs eleven checks over what you're about to publish:
+
+| Check | In plain words | Can it stop the push? |
+|---|---|---|
+| patterns | Your private identifiers (from step 3) in messages or files | Yes |
+| gitleaks | Secrets — keys, tokens, passwords | Yes |
+| hygiene | File basics: merge-conflict markers, oversized or junk files | Yes |
+| shellcheck | Mistakes in shell scripts | Yes |
+| repo-checks | Your project's own format/lint/build/test commands | Yes, if you adopted any |
+| osv-scanner | Dependencies with known vulnerabilities | Yes |
+| duplication | How much of the code is copy-pasted | No — report only |
+| complexity | Functions that have grown hard to follow | No — report only |
+| sast | Dangerous code patterns (for example `eval` on outside input) | No — report only |
+| hadolint | Mistakes in Dockerfiles | Yes |
+| typos | Spelling mistakes in text and filenames | Yes |
+
+A check with nothing to check just passes quietly — no Dockerfiles
+means the hadolint check has nothing to do, and that's a pass, not
+a problem. Same for shell scripts, dependencies, and the rest.
+
+Three kinds of result, and the difference matters:
+
+- **Warning** — printed, never blocks. The push goes ahead.
+- **Hard failure** — a blocking check found something. The push
+  stops, nothing is sent, and the report names the file and the
+  problem. Fix it and push again; your work is untouched.
+- **A check that can't run** (for example its tool isn't installed)
+  — repo-kit asks you on the terminal rather than silently skipping
+  it. Answering no stops the push. (The question currently has a
+  countdown; if it runs out, that counts as no.)
+
+**What a stopped push looks like.** Say the typos check catches a
+spelling mistake. You'll see lines like these, then the push stops
+and nothing is sent:
+
+```text
+typos: README.md:12: 'recieve' -> 'receive'
+typos: 1 typo(s) in 3 changed text file(s) — this check fails
+repo-tooling: a hard check failed — push stopped. Fix and re-push
+```
+
+Fix the word, commit, push again. That's the whole loop.
+
+**If a push stops and you believe the check is wrong,** your
+escapes, shortest-lived first:
+
+1. **A check that couldn't run, this push only:**
+   `REPOKIT_ALLOW_COVERAGE_GAPS=1 git push` — type it exactly like
+   that, in place of your usual `git push`. It proceeds despite a
+   check that couldn't run, lasts one push, and does **not** override
+   a check that ran and found something.
+2. **This repo, until you reverse it:** `repo-kit checks --off typos`
+   turns a check off; `repo-kit checks --on typos` turns it back on.
+   `repo-kit checks --advisory typos` keeps it reporting but stops
+   it blocking; `--blocking` reverses that.
+3. **Ask for help:** if a check still looks wrong after the escapes
+   above, open an issue at
+   https://github.com/ultimaventures/pareto-repo-kit/issues —
+   include the check name and the report line; both are printed
+   when the push stops. Repo-kit is pre-release and maintained by
+   one person, so answers are best-effort.
+
+### What runs by default, and what doesn't
+
+- **On by default:** the eleven local checks above, in projects you
+  enrolled. Nothing else.
+- **Opt-in, setup asks first:** GitHub CI (the same checks plus a
+  project dashboard page on GitHub Pages), the codebase map kept
+  fresh by CI, and CodeRabbit, a third-party reviewer that comments
+  on pull requests (public repos free; setup explains its training
+  terms in plain words before asking).
+- **Never by default:** agent mode. It exists for supervising AI
+  agents in containers, is switched on deliberately by whoever runs
+  that environment, and you cannot turn it on by accident from
+  setup. If you don't know what it is, you don't need it.
+
+**What leaves your computer:** in the default local setup, nothing —
+checks run locally, your pattern list stays local, and no account or
+token is asked for. Things leave only where you opted in: CI runs on
+GitHub over code you already pushed there, and CodeRabbit reads pull
+requests on repos where you enabled it.
+
+### Getting out
+
+- **One check, one repo:** `repo-kit checks --off <name>` /
+  `--on <name>`; `--advisory` / `--blocking` to downgrade or restore.
+  Lasts until you reverse it. `repo-kit checks` lists current state.
+- **Repo-kit out of one project:** `repo-kit uninstall` removes the
+  hook, the `.gitignore` block, check settings, and any workflow
+  files still identical to their templates — and names anything it
+  deliberately leaves, such as files you edited. Your project files
+  and history are untouched. Re-enrol any time with
+  `repo-kit setup`.
+- **The tools:** uninstall does not remove the check tools from
+  `~/.local/bin` (the folder in your home directory where setup put
+  them); they are ordinary programs other things may use, and
+  leaving them is harmless. If you want them gone, delete these
+  files from that folder: `gitleaks`, `shellcheck`, `osv-scanner`,
+  `jscpd`, `opengrep`, `hadolint`, `typos`. (Two more, `lizard` and
+  the pre-commit-hooks package, were installed as Python packages;
+  `pip uninstall lizard pre-commit-hooks` removes those.)
+
+### Where to go next
+
+- [Power-user settings and overrides](#power-user-settings-and-overrides)
+  — every setting, grouped by task: tools and where they install;
+  checks and overrides (with how long each lasts); project
+  configuration; hosted and review options.
+- [Reference](#reference) — how each piece works, in detail.
+- [Agent mode](#two-modes-personal-and-agent) — for supervisors only.
+
+## Power-user settings and overrides
+
+| Setting | What it does |
+|---|---|
+| `REPOKIT_TOOLS_DIR` | Where the check tools and the `repo-kit` shim install (default `~/.local/bin`). The gate looks there when a tool is not on PATH; PATH still wins. |
+| `repo-kit setup --no-tools` | Setup without downloading the check tools; the closing notes name what is missing and the remedy. |
+| `repo-kit install-tools` | Install/refresh the pinned check tools (sha256-verified) and the `repo-kit` shim, any time. |
+| `GATE_PATTERNS_FILE` | Use pattern list file(s) from elsewhere (path-separated) instead of the tooling checkout's. |
+| `REPOKIT_ALLOW_COVERAGE_GAPS=1 git push` | One push despite a check that could not run. Never overrides a check that found something. |
+| `repo-kit checks --off/--on/--advisory/--blocking NAME` | Per-repo check switches, until reversed. |
+| `repo-kit.toml` | The repo's own declared format/lint/build/test commands, read by the gate. |
+| `repo-kit setup --force` | Replace the private pattern list from scratch (re-running setup otherwise offers to add to it). |
+
+## Reference
+
 ## What do you want to do?
 
 **You never copy folders out of this repo by hand.** Every capability
@@ -29,7 +257,7 @@ inside this checkout) or, for CI, one workflow line:
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
 | Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`, `--fresh-reviewer`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
 | Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.1` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.2` |
 
 ## The pieces
 
@@ -45,7 +273,7 @@ inside this checkout) or, for CI, one workflow line:
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.1`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.2`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target

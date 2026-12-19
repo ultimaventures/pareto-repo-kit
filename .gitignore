@@ -19,6 +19,7 @@ __pycache__/
 # >>> repo-tooling (managed block — repo-kit refreshes between the markers)
 _site/
 .repo-tooling/
+.DS_Store
 # <<< repo-tooling
 
 # Agent-mode state (v0.4.3): created by `repo-kit enforce on` (or
@@ -28,6 +29,3 @@ _site/
 # the machine, not a file shipped in the repo.
 hooks/enforced.marker
 hooks/enforced.env
-
-# fast-track review packet and feedback
-review/
