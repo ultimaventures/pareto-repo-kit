@@ -1069,11 +1069,18 @@ def _run(argv=None):
         print("ci_checks: no commits in range — nothing to check")
         return 0
 
-    # CODEOWNERS warning (v0.4.9, owner-ruled): advisory,
-    # never a failure — printed before every tier so it
-    # lands at the top of the report, in CI and locally.
+    # CODEOWNERS (v0.4.9 advisory; R10-A v0.6.3 blocking):
+    # printed before every tier so it lands at the top. In
+    # CI, when the PR author is known and is not the repo
+    # owner, touching CODEOWNERS is a HARD failure — a
+    # sloppy reviewer must not be able to merge an ownership
+    # edit sight-unseen; the owner merges consciously via
+    # bypass. Locally (no author context) it stays the loud
+    # advisory. Author/owner arrive via env from the
+    # workflow, never from the pushed tree.
     co_touched = codeowners_paths_touched(
         repo, [sha for sha, _s, _b in commits])
+    co_record = None
     if co_touched:
         co_warning = (
             "ci_checks: WARNING — this change edits "
@@ -1086,6 +1093,31 @@ def _run(argv=None):
             "is being removed.")
         print(co_warning)
         _emit("security", co_warning)
+        _author = os.environ.get("REPOKIT_PR_AUTHOR", "")
+        _owner = os.environ.get("REPOKIT_REPO_OWNER", "")
+        # GitHub logins are case-insensitive; compare
+        # lowered. Org-owned repos: repository_owner is the
+        # org, no PR author equals it, so every CODEOWNERS
+        # edit hard-fails and an org admin merges via
+        # bypass — deliberate (ownership edits always get a
+        # conscious merge), documented in the digest. The
+        # codeowners record rides the CI report/stamp only;
+        # the local dispatcher stamp has no such record
+        # (author context does not exist locally).
+        if _author and _owner and \
+                _author.lower() != _owner.lower():
+            failures += 1
+            co_record = (
+                "codeowners", "failed",
+                f"non-owner PR author {_author} edited "
+                + ", ".join(co_touched)
+                + " — owner must review that diff "
+                "explicitly and merge via bypass")
+            print("ci_checks: HARD FAILURE — " + co_record[2])
+        else:
+            co_record = ("codeowners", "passed",
+                         "CODEOWNERS touched; owner-authored "
+                         "or local run — advisory above")
 
     # The chunk build serves the pattern route in effect. The
     # SERVICE route needs every commit's chunks at once (one
@@ -1534,7 +1566,9 @@ def _run(argv=None):
     if not os.environ.get("REPOKIT_REPORT_ITEMS"):
         try:
             report_text = gate_report.render_report(
-                repo, scan_range, [pat_record, warnings_record],
+                repo, scan_range,
+                [pat_record, warnings_record]
+                + ([co_record] if co_record else []),
                 report_items, mode, profile,
                 gate_report.load_pins(_tooling_root()),
                 gate_report.parse_pr_slots(

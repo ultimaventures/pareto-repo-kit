@@ -106,6 +106,10 @@ def classify(path, tooling=False):
     pushed repo is recognisably the tooling repo."""
     if path == "repo-kit.toml":
         return "gate configuration"
+    if path in ("CODEOWNERS", ".github/CODEOWNERS",
+                "docs/CODEOWNERS"):
+        # R10-B (v0.6.3): who may approve is gate surface.
+        return "code ownership"
     if path in CHECK_CONFIG_NAMES:
         return "check configuration"
     prefix, label = _WORKFLOW_PREFIX

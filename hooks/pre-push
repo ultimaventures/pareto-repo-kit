@@ -240,6 +240,32 @@ case "$PROFILE" in
     ;;
 esac
 cd "$(git rev-parse --show-toplevel)" || exit 1
+# DRIFT CHECK, commit-msg twin (v0.6.3 review minor): the
+# baked commit-msg hook ages the same way the dispatcher
+# does. Warn loudly, never block. Only when the installed
+# hook is recognisably ours; a foreign hook is the user's.
+_cm_hooks=$(git rev-parse --git-common-dir 2>/dev/null)
+case "$_cm_hooks" in
+  /*) ;;
+  *) _cm_hooks="$(pwd)/$_cm_hooks" ;;
+esac
+if [ -f "$_cm_hooks/hooks/commit-msg" ] \
+    && [ -f "$TOOLING_HOME/hooks/commit-msg" ] \
+    && grep -q "repo-tooling commit-msg hook" \
+         "$_cm_hooks/hooks/commit-msg" 2>/dev/null; then
+  _cm_self=$(sed 's|^TOOLING_HOME = .*|TOOLING_HOME =|' \
+    "$_cm_hooks/hooks/commit-msg" 2>/dev/null)
+  _cm_live=$(sed 's|^TOOLING_HOME = .*|TOOLING_HOME =|' \
+    "$TOOLING_HOME/hooks/commit-msg" 2>/dev/null)
+  if [ -n "$_cm_self" ] && [ -n "$_cm_live" ] \
+      && [ "$_cm_self" != "$_cm_live" ]; then
+    echo "repo-tooling: WARNING — this repo's baked commit-msg hook is STALE:" >&2
+    echo "it differs from the tooling checkout's hooks/commit-msg." >&2
+    echo "Refresh it with: repo-kit hooks (run in this repo). The push" >&2
+    echo "continues — drift warns, it never blocks." >&2
+  fi
+fi
+unset _cm_hooks _cm_self _cm_live
 # Per-repo check disable (personal mode only): a repo may carry
 # repokit.disabled-checks in its git config (managed with
 # `repo-kit checks --off <name>`) naming checks to skip — the
@@ -611,6 +637,7 @@ export REPOKIT_GAP_ABORT
 trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}" "${REPOKIT_GAP_ABORT:-}"' EXIT
 
 fail=0
+FAILED_CHECKS=""
 SELF_MOD_BLOCK=0
 while IFS= read -r RANGE; do
   [ -n "$RANGE" ] || continue
@@ -710,6 +737,10 @@ while IFS= read -r RANGE; do
         _record "$_name" "advisory-with-findings" "exit $_rc"
       else
         fail=1
+        case " $FAILED_CHECKS " in
+          *" $_name "*) ;;
+          *) FAILED_CHECKS="${FAILED_CHECKS:+$FAILED_CHECKS }$_name" ;;
+        esac
         _record "$_name" "failed" "exit $_rc"
       fi
     else
@@ -837,7 +868,7 @@ if [ "$SELF_MOD_BLOCK" -eq 1 ]; then
   exit 1
 fi
 if [ "$fail" -ne 0 ]; then
-  echo "repo-tooling: a hard check failed — push stopped. Fix and re-push" >&2
+  echo "repo-tooling: hard check(s) failed: ${FAILED_CHECKS:-see summary above} — push stopped. Fix and re-push" >&2
   echo "(advisory warnings never stop a push; hard failures do — and an" >&2
   echo "unconfirmed coverage gap counts as a hard failure by design)." >&2
   exit 1
