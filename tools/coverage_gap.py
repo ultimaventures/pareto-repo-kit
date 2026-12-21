@@ -117,14 +117,16 @@ def _memo_save(key, answer):
 
 
 def _mark_gap_abort(check):
-    """Record an explicit decline for the dispatcher (ns-59):
-    when REPOKIT_GAP_ABORT names a marker file (the dispatcher
-    sets it per push), append this check's name. The dispatcher
-    sees the non-empty marker after the check runs and aborts
-    the rest of the range. Only explicit declines mark it —
-    timeout, no-terminal and terminal-error declines do not,
-    so CI still completes its full report. Standalone use
-    (no dispatcher, var unset) is unchanged."""
+    """Record an explicit decline for the dispatcher (ns-59,
+    whole-push form owner-ruled 2026-12-13): when
+    REPOKIT_GAP_ABORT names a marker file (the dispatcher
+    sets it per push), append this check's name. The
+    dispatcher sees the non-empty marker after the check
+    runs and stops the WHOLE push immediately — no further
+    checks, no further ranges. Only explicit declines mark
+    it — timeout, no-terminal and terminal-error declines do
+    not, so CI still completes its full report. Standalone
+    use (no dispatcher, var unset) is unchanged."""
     path = os.environ.get("REPOKIT_GAP_ABORT")
     if not path:
         return

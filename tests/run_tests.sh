@@ -12,7 +12,7 @@
 #           complexity report map coderabbit frontdoor advisory
 #           selfmod selfmodbuilder sast hadolint typos
 #           hadolintbuilder typosbuilder ns47fix v061 release061
-#           v062 v063
+#           v062 v063 cpp v070
 #
 # Every case builds scratch repos/toolings under a mktemp dir and
 # pushes to a local bare remote — no network, no real pattern list.
@@ -3605,14 +3605,14 @@ HADPYEOF
   expect_grep "hadolint: the nothing-to-scan line still prints" "$OUT" "no Dockerfiles in range"
 
   # The verification stamp accounts for the new tier: a
-  # full-records report carries all eleven canonical
+  # full-records report carries all twelve canonical
   # checks, the stamp's pins carry the engine pin, and a
   # FAILED hadolint record with no items of its own earns
   # the synthesized attention item gate_report only
   # creates for CANONICAL_CHECKS members.
   local GR="$SRC/tools/gate_report.py"
   local RB_RANGE; RB_RANGE=$(git -C "$RB" rev-parse HEAD~1)..$(git -C "$RB" rev-parse HEAD)
-  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\ncheck\tclang-format\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$RB" >"$OUT" 2>&1
   expect_rc 0 "hadolint: the report renders with a hadolint record" $?
   expect_grep "hadolint: the stamp's tool pins carry the engine pin" "$OUT" '"hadolint":'
@@ -4018,7 +4018,7 @@ TYPPYEOF
   # members.
   local GR="$SRC/tools/gate_report.py"
   local RB_RANGE; RB_RANGE=$(git -C "$RB" rev-parse HEAD~1)..$(git -C "$RB" rev-parse HEAD)
-  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\ncheck\tclang-format\tpassed\t\n' "$RB_RANGE" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$RB" >"$OUT" 2>&1
   expect_rc 0 "typos: the report renders with a typos record" $?
   expect_grep "typos: the stamp's tool pins carry the engine pin" "$OUT" '"typos":'
@@ -4095,13 +4095,13 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
 PYEOF
   }
   local RECORDS_ALL
-  RECORDS_ALL=$(printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$RANGE")
+  RECORDS_ALL=$(printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\ncheck\tclang-format\tpassed\t\n' "$RANGE")
   printf '%s\n' "$RECORDS_ALL" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
   expect_rc 0 "report: the module renders a full-records report" $?
   expect_grep "report: header slots print as not provided locally" "$OUT" "intent: NOT PROVIDED"
   stamp_facts
-  expect_grep "report: the stamp accounts for all eleven checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+  expect_grep "report: the stamp accounts for all twelve checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
   expect_grep "report: the stamp names the range tip as its commit" "$FACTS" "commit=$HEAD"
   expect_grep "report: the stamp records that verification ran" "$FACTS" "verification=ran"
   expect_grep "report: the decisions excerpt names the touched ADR and its title" "$OUT" "ADR-001 -- Report fixtures decide mechanically"
@@ -4222,7 +4222,7 @@ PYEOF
     expect_rc 0 "report: a clean push through the dispatcher passes" $?
     expect_grep "report: the dispatcher prints the review report" "$OUT" "review report (ns-24)"
     stamp_facts
-    expect_grep "report: the dispatcher's stamp accounts for all eleven" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+    expect_grep "report: the dispatcher's stamp accounts for all twelve" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
     expect_grep "report: the dispatcher's stamp shows every check passed" "$FACTS" "check:complexity=passed"
     # Security profile: the other six are skips with the
     # profile reason, on the record.
@@ -4250,7 +4250,7 @@ PYEOF
     expect_rc 1 "report: an empty gate still fails the push" $?
     expect_grep "report: an empty gate's stamp says NO VERIFICATION RAN" "$OUT" "NO VERIFICATION RAN"
     stamp_facts
-    expect_grep "report: an empty gate still accounts for all eleven" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+    expect_grep "report: an empty gate still accounts for all twelve" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
     # Agent mode: the stamp is assembled from the gate's own
     # observations -- a forged items path from the shell and
     # a claim file in the pushed tree move nothing.
@@ -4722,11 +4722,11 @@ PYEOF
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
   expect_grep "map: a stale map is noted loudly" "$OUT" "map: STALE"
   expect_grep "map: the staleness note names the remedy" "$OUT" "regenerate with \`repo-kit map\`"
-  # The stamp still accounts for exactly the eleven
+  # The stamp still accounts for exactly the twelve
   # canonical checks -- the map is not a check.
-  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
+  printf 'range\t%s\ncheck\tpatterns\tpassed\t\ncheck\tgitleaks\tpassed\t\ncheck\thygiene\tpassed\t\ncheck\tshellcheck\tpassed\t\ncheck\trepo-checks\tpassed\t\ncheck\tosv-scanner\tpassed\t\ncheck\tduplication\tpassed\t\ncheck\tcomplexity\tpassed\t\ncheck\tsast\tpassed\t\ncheck\thadolint\tpassed\t\ncheck\ttypos\tpassed\t\ncheck\tclang-format\tpassed\t\n' "$TIP2" | REPOKIT_TOOLING_HOME="$SRC" \
     python3 "$GR" --repo "$R" >"$OUT" 2>&1
-  expect_grep "map: the stamp still accounts for eleven checks" "$OUT" "checks: 11 accounted for"
+  expect_grep "map: the stamp still accounts for twelve checks" "$OUT" "checks: 12 accounted for"
   # Budget: one character less than the full map forces a
   # cut; the note names what was cut (web -- least shared,
   # last in shared-first order), the shared lib section
@@ -5375,11 +5375,11 @@ section_selfmod() {
   # "self-modification: no self-modifying paths in range"
   # and exits 0; an unreadable range exits 2, failing
   # closed (the other engines' shape). This is NOT a
-  # twelfth canonical check: the ns-24 report carries the
+  # thirteenth canonical check: the ns-24 report carries the
   # escalation in its attention section, and the ns-25
   # stamp records it as fields of their own
   # (self_modification: true/false, self_modification_paths:
-  # [...]) alongside the eleven canonical check records —
+  # [...]) alongside the twelve canonical check records —
   # never as a check record, never as a tier pass/fail.
   # PERSONAL mode: the escalation lines print loudly and
   # the push PROCEEDS (the owner is the human reviewer;
@@ -5607,7 +5607,7 @@ PYEOF
   stamp_facts
   expect_grep "selfmod: the security-profile stamp records the flag" "$FACTS" "selfmod=true"
   expect_grep "selfmod: the security-profile stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
-  expect_grep "selfmod: the security-profile stamp accounts for exactly the eleven canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+  expect_grep "selfmod: the security-profile stamp accounts for exactly the twelve canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
 
   # --- Dispatcher level, PERSONAL mode (security
   # profile), a TOOLING-shaped repo: the pushed repo
@@ -5663,7 +5663,7 @@ PYEOF
     stamp_facts
     expect_grep "selfmod: the stamp records the self-modification flag" "$FACTS" "selfmod=true"
     expect_grep "selfmod: the stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
-    expect_grep "selfmod: the stamp still accounts for exactly the eleven canonical checks (no twelfth check)" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+    expect_grep "selfmod: the stamp still accounts for exactly the twelve canonical checks (no thirteenth check)" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
     # Personal control: an ordinary push carries no
     # escalation anywhere and the stamp flag is false.
     local RO="$WORK/r-selfmod-ord"
@@ -5707,7 +5707,7 @@ PYEOF
   expect_grep "selfmod: the agent stamp says agent" "$FACTS" "mode=agent"
   expect_grep "selfmod: the agent stamp records the flag" "$FACTS" "selfmod=true"
   expect_grep "selfmod: the agent stamp records the matched path" "$FACTS" "selfmod_paths=.github/workflows/gate.yml"
-  expect_grep "selfmod: the agent stamp still accounts for exactly the eleven canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos"
+  expect_grep "selfmod: the agent stamp still accounts for exactly the twelve canonical checks" "$FACTS" "checks=patterns,gitleaks,hygiene,shellcheck,repo-checks,osv-scanner,duplication,complexity,sast,hadolint,typos,clang-format"
   stop_service
 
   # --- Agent mode + a one-push override allowance: the
@@ -6476,18 +6476,26 @@ TYP47EOF
 #
 # make_minpath DIR — hermetic minimal PATH for "engine
 # missing" cases: symlinks to every /usr/bin and /bin entry
-# EXCEPT the nine gate tools. Plain /usr/bin:/bin is not
-# hermetic: CI runner images preinstall shellcheck in
-# /usr/bin, which silently turned three v061 cases into
-# different scenarios on the v0.6.1 PR (second gap never
-# gapped; setup saw a partial install and only noted).
+# EXCEPT the gate tools (exactly GATE_TOOL_NAMES in
+# install/repo-kit — the cpp parity unit asserts the two
+# lists agree, so adding a gate tool without excluding it
+# here fails locally instead of only in CI). Plain
+# /usr/bin:/bin is not hermetic: CI runner images
+# preinstall shellcheck in /usr/bin, which silently turned
+# three v061 cases into different scenarios on the v0.6.1
+# PR (second gap never gapped; setup saw a partial install
+# and only noted). The same trap recurred in v0.7.0: the
+# runner's preinstalled clang-format was not excluded, so
+# scripted setup saw a partial install (every tool missing
+# except clang-format) and noted instead of provisioning,
+# and the cpp missing-engine case found a real binary.
 make_minpath() {
   mkdir -p "$1"
   local f b
   for f in /usr/bin/* /bin/*; do
     b=${f##*/}
     case "$b" in
-      gitleaks|shellcheck|osv-scanner|jscpd|lizard|opengrep|hadolint|typos|check-merge-conflict|detect-private-key|check-json|check-yaml|check-toml|trailing-whitespace-fixer|end-of-file-fixer)
+      gitleaks|shellcheck|osv-scanner|jscpd|lizard|opengrep|hadolint|typos|clang-format|gersemi|clang-tidy|check-merge-conflict|detect-private-key|check-json|check-yaml|check-toml|trailing-whitespace-fixer|end-of-file-fixer)
         continue ;;
     esac
     [ -e "$1/$b" ] || ln -s "$f" "$1/$b" 2>/dev/null || true
@@ -6554,6 +6562,8 @@ section_release061() {
   expect_no_grep "release061: the stamp never names a tier by script basename" "$OUT" "90-sast.sh:"
   expect_no_grep "release061: the stamp never names hadolint by script basename" "$OUT" "91-hadolint.sh:"
   expect_no_grep "release061: the stamp never names typos by script basename" "$OUT" "92-typos.sh:"
+  expect_grep "release061: the stamp names the clang-format tier canonically" "$OUT" "clang-format:"
+  expect_no_grep "release061: the stamp never names clang-format by script basename" "$OUT" "93-clang-format.sh:"
   expect_no_grep "release061: a fresh bake prints no drift warning" "$OUT" "STALE"
   # Append a comment line to the tooling checkout's
   # dispatcher: the previously baked copy is now stale and
@@ -6696,7 +6706,7 @@ y
 
 '
   expect_rc 1 "v061: a patterns finding (not a gap) still stops the push" $?
-  expect_grep "v061: a finding does not abort — the last check still runs" "$OUT" "— check: 92-typos.sh"
+  expect_grep "v061: a finding does not abort — the last check still runs" "$OUT" "— check: 93-clang-format.sh"
   expect_grep "v061: a finding does not abort — the review report prints" "$OUT" "review report (ns-24)"
 
   # (d) REPOKIT_ALLOW_COVERAGE_GAPS=1: no prompts, no abort,
@@ -6708,15 +6718,14 @@ y
 ' REPOKIT_ALLOW_COVERAGE_GAPS=1
   expect_rc 0 "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 completes the push" $?
   expect_no_grep "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 asks no prompt" "$OUT" "Continue anyway?"
-  expect_grep "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 runs the last check" "$OUT" "— check: 92-typos.sh"
+  expect_grep "v061: REPOKIT_ALLOW_COVERAGE_GAPS=1 runs the last check" "$OUT" "— check: 93-clang-format.sh"
 
-  # (e) Memoized decline across TWO ranges in one invocation:
-  # the second range replays the memo (the "already answered"
-  # line), does not re-ask, and also aborts before its later
-  # checks. Fragility note: this depends on the dispatcher
-  # looping both piped ref lines in one process with one
-  # per-push memo file; if the harness ever splits ranges
-  # across processes this case needs rework, not deletion.
+  # (e) Decline across TWO ranges in one invocation (whole-
+  # push form, owner ruling 2026-12-13): the explicit no in
+  # the first range stops the WHOLE push — the second range
+  # never starts, no memo replay, no second prompt. (Before
+  # this ruling the second range ran and re-declined via the
+  # memo; that is the behaviour this case now pins AGAINST.)
   local RE="$WORK/r-v061-1e"; v061_mk_repo "$RE"
   local tip_e base_e
   tip_e=$(git -C "$RE" rev-parse HEAD); base_e=$(git -C "$RE" rev-parse HEAD~1)
@@ -6734,12 +6743,16 @@ y
 '
   local rc_1e=$?
   unset V061_REFLINES
-  expect_rc 1 "v061: a memoized decline stops the second range too" $rc_1e
-  expect_grep "v061: the second range replays the memo instead of re-asking" "$OUT" "already answered"
+  expect_rc 1 "v061: a decline stops the whole two-range push" $rc_1e
+  expect_grep "v061: the decline names the whole-push stop" "$OUT" "stopping the WHOLE push now"
+  expect_grep "v061: the verdict says nothing was pushed" "$OUT" "the WHOLE push was aborted, nothing was pushed"
+  expect_no_grep "v061: the second range never replays the memo" "$OUT" "already answered"
+  n=$(v061_count "Continue anyway?" "$OUT")
+  if [ "$n" = "1" ]; then ok "v061: whole-push decline asks exactly one prompt"; else bad "v061: whole-push decline asks exactly one prompt (got $n)"; fi
   n=$(v061_count "— check: 20-gitleaks.sh" "$OUT")
-  if [ "$n" = "2" ]; then ok "v061: both ranges reach the gitleaks tier"; else bad "v061: both ranges reach the gitleaks tier (got $n)"; fi
+  if [ "$n" = "1" ]; then ok "v061: only the first range reaches the gitleaks tier"; else bad "v061: only the first range reaches the gitleaks tier (got $n)"; fi
   n=$(v061_count "— check: 30-file-hygiene.sh" "$OUT")
-  if [ "$n" = "0" ]; then ok "v061: neither range runs past the declined gap"; else bad "v061: neither range runs past the declined gap (got $n)"; fi
+  if [ "$n" = "0" ]; then ok "v061: no range runs past the declined gap"; else bad "v061: no range runs past the declined gap (got $n)"; fi
 
   # ======================================================
   # ITEM 2 — unified gap-answer reading: an unrecognized
@@ -7521,9 +7534,819 @@ PYEOF
 }
 
 
+section_cpp() {
+  # The C++ round: clang-format canonical (blocking, the
+  # twelfth check) + gersemi advisory + clang-tidy
+  # advisory/database-gated, all inside
+  # tools/checks/93-clang-format.sh /
+  # tools/clang_format_check.py. Most cases run against
+  # stub engines on PATH emitting the REAL engines' output
+  # shapes and exit codes (clang-format --dry-run --Werror
+  # violation lines on stderr, exit 1; gersemi --check
+  # "<path> would be reformatted", exit 1; clang-tidy
+  # warning lines, exit 0); CPP_STUB_LOG records argv.
+  # Real-engine cases at the end are guarded on the pinned
+  # versions actually being on PATH.
+  local T="$WORK/t-cpp"
+  new_tooling "$T"
+  local ENG="$SRC/tools/clang_format_check.py"
+  local WRAP="$SRC/tools/checks/93-clang-format.sh"
+  local RD="$WORK/r-cpp-dirty" RC="$WORK/r-cpp-clean" \
+        RN="$WORK/r-cpp-noconfig" RNE="$WORK/r-cpp-nested" \
+        RCM="$WORK/r-cpp-cmakefmt" RGE="$WORK/r-cpp-gersemi" \
+        RTY="$WORK/r-cpp-tidy" RNO="$WORK/r-cpp-none"
+  # RD: root config, one clean + one dirty source, one
+  # dirty CMake file.
+  git init -q -b main "$RD"; git -C "$RD" config user.email t@t; git -C "$RD" config user.name t
+  mkdir -p "$RD/src"
+  printf 'BasedOnStyle: LLVM\n' > "$RD/.clang-format"
+  printf 'int add(int a, int b) { return a + b; }\n' > "$RD/src/clean.cpp"
+  printf 'int sub(int a,int b){return a-b;} // BADFMT\n' > "$RD/src/dirty.cpp"
+  printf 'set(  X   1  )\n' > "$RD/dirty.cmake"
+  git -C "$RD" add -A; git -C "$RD" commit -qm "feat: cpp dirty"
+  # RC: clean source + clean CMake under a root config.
+  git init -q -b main "$RC"; git -C "$RC" config user.email t@t; git -C "$RC" config user.name t
+  printf 'BasedOnStyle: LLVM\n' > "$RC/.clang-format"
+  printf 'int add(int a, int b) { return a + b; }\n' > "$RC/main.cpp"
+  printf 'cmake_minimum_required(VERSION 3.16)\nproject(demo)\n' > "$RC/CMakeLists.txt"
+  git -C "$RC" add -A; git -C "$RC" commit -qm "feat: cpp clean"
+  # RN: sources but NO config anywhere (the OBS shape at
+  # spike time) — named advisory skip, never a default
+  # style, never a block.
+  git init -q -b main "$RN"; git -C "$RN" config user.email t@t; git -C "$RN" config user.name t
+  mkdir -p "$RN/src"
+  printf 'int main() { return 0; }\n' > "$RN/src/main.cpp"
+  git -C "$RN" add -A; git -C "$RN" commit -qm "feat: cpp no config"
+  # RNE: nested config only — covered in personal mode,
+  # uncovered in agent mode (root config only there).
+  git init -q -b main "$RNE"; git -C "$RNE" config user.email t@t; git -C "$RNE" config user.name t
+  mkdir -p "$RNE/src"
+  printf 'BasedOnStyle: LLVM\n' > "$RNE/src/.clang-format"
+  printf 'int sub(int a,int b){return a-b;} // BADFMT\n' > "$RNE/src/dirty.cpp"
+  git -C "$RNE" add -A; git -C "$RNE" commit -qm "feat: nested config"
+  # RCM: cmake-format repo — gersemi skips by name even
+  # though the CMake file would be reformatted.
+  git init -q -b main "$RCM"; git -C "$RCM" config user.email t@t; git -C "$RCM" config user.name t
+  printf 'format:\n  tab_size: 2\n' > "$RCM/.cmake-format.yaml"
+  printf 'set(  X   1  )\n' > "$RCM/dirty.cmake"
+  git -C "$RCM" add -A; git -C "$RCM" commit -qm "feat: cmake-format repo"
+  # RGE: .gersemirc with a definitions file (the OBS
+  # shape) — extracted with the config, clean verdict.
+  git init -q -b main "$RGE"; git -C "$RGE" config user.email t@t; git -C "$RGE" config user.name t
+  mkdir -p "$RGE/cmake/linux"
+  printf 'definitions:\n  - cmake/linux/helpers.cmake\n' > "$RGE/.gersemirc"
+  printf 'function(set_target_properties_plugin target)\nendfunction()\n' > "$RGE/cmake/linux/helpers.cmake"
+  printf 'set_target_properties_plugin(mytarget)\n' > "$RGE/CMakeLists.txt"
+  git -C "$RGE" add -A; git -C "$RGE" commit -qm "feat: gersemi definitions"
+  # RTY: .clang-tidy committed, source with a tidy
+  # finding; the database arrives later (working tree).
+  git init -q -b main "$RTY"; git -C "$RTY" config user.email t@t; git -C "$RTY" config user.name t
+  mkdir -p "$RTY/src"
+  printf 'BasedOnStyle: LLVM\n' > "$RTY/.clang-format"
+  printf 'Checks: "modernize-use-nullptr"\n' > "$RTY/.clang-tidy"
+  printf 'int main() {\n  int *p = 0;\n  return p == 0;\n}\n' > "$RTY/src/main.cpp"
+  git -C "$RTY" add -A; git -C "$RTY" commit -qm "feat: tidy target"
+  # RNO: nothing C/C++/CMake in range.
+  git init -q -b main "$RNO"; git -C "$RNO" config user.email t@t; git -C "$RNO" config user.name t
+  echo base > "$RNO/README.md"; git -C "$RNO" add -A; git -C "$RNO" commit -qm "docs: base"
+  echo more >> "$RNO/README.md"; git -C "$RNO" add -A; git -C "$RNO" commit -qm "docs: more"
+
+  # The stub engines, in the real engines' shapes.
+  local STUB="$WORK/cpp-stubbin"; mkdir -p "$STUB"
+  cat > "$STUB/clang-format" <<'CFEOF'
+#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("clang-format version "
+          + os.environ.get("CPP_STUB_CF_VERSION", "23.1.8"))
+    sys.exit(int(os.environ.get(
+        "CPP_STUB_CF_VERSION_RC", "0")))
+log = os.environ.get("CPP_STUB_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write("clang-format " + " ".join(args) + "\n")
+if os.environ.get("CPP_STUB_MODE") == "explode":
+    sys.stderr.write("stub clang-format exploded\n")
+    sys.exit(3)
+if os.environ.get("CPP_STUB_MODE") == "silent-fail":
+    sys.exit(1)
+style = None
+targets = []
+for a in args:
+    if a.startswith("--style=file:"):
+        style = a[len("--style=file:"):]
+    elif not a.startswith("-"):
+        targets.append(a)
+if style and os.path.exists(style):
+    with open(style, encoding="utf-8", errors="replace") as fh:
+        style_text = fh.read()
+    if "BogusOptionXYZ" in style_text:
+        sys.stderr.write(
+            f"{style}:2:1: error: unknown key "
+            "'BogusOptionXYZ'\n")
+        sys.exit(1)
+    if "InheritParentConfig" in style_text:
+        # The real engine walks up from the config file;
+        # no parent config above it is an error there.
+        d = os.path.dirname(os.path.dirname(
+            os.path.abspath(style)))
+        found = False
+        while True:
+            if any(os.path.exists(os.path.join(d, n))
+                   for n in (".clang-format",
+                             "_clang-format")):
+                found = True
+                break
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        if not found:
+            sys.stderr.write(
+                f"{style}:1:1: error: InheritParentConfig "
+                "with no parent config\n")
+            sys.exit(1)
+rc = 0
+for path in targets:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            if "BADFMT" in line:
+                sys.stderr.write(
+                    f"{path}:{n}:15: error: code should be "
+                    "clang-formatted "
+                    "[-Wclang-format-violations]\n")
+                rc = 1
+sys.exit(rc)
+CFEOF
+  cat > "$STUB/gersemi" <<'GEEOF'
+#!/usr/bin/env python3
+import os, re, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("gersemi 0.30.0")
+    sys.exit(0)
+log = os.environ.get("CPP_STUB_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write("gersemi " + " ".join(args) + "\n")
+config = None
+targets = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "--config" and i + 1 < len(args):
+        config = args[i + 1]; i += 2; continue
+    if a == "--":
+        targets.extend(args[i + 1:]); break
+    i += 1
+if config and os.path.exists(config):
+    with open(config, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    for rel in re.findall(r"-\s+(\S+\.cmake)", text):
+        cand = os.path.join(os.path.dirname(config), rel)
+        if not os.path.exists(cand):
+            sys.stderr.write(
+                f"Definition path doesn't exist: {rel}\n")
+            sys.exit(1)
+rc = 0
+for path in targets:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        if "set(  " in fh.read():
+            print(os.path.abspath(path)
+                  + " would be reformatted")
+            rc = 1
+sys.exit(rc)
+GEEOF
+  cat > "$STUB/clang-tidy" <<'CTEOF'
+#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("LLVM (http://llvm.org/):\n  LLVM version 23.1.7")
+    sys.exit(0)
+log = os.environ.get("CPP_STUB_LOG")
+db = None
+targets = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-p" and i + 1 < len(args):
+        db = args[i + 1]; i += 2; continue
+    if a.startswith("-"):
+        i += 1; continue
+    targets.append(a); i += 1
+if log:
+    with open(log, "a") as fh:
+        fh.write("clang-tidy " + " ".join(args) + "\n")
+        if db:
+            with open(os.path.join(
+                    db, "compile_commands.json")) as dbfh:
+                fh.write("DB " + dbfh.read() + "\n")
+for path in targets:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for n, line in enumerate(fh.read().splitlines(), 1):
+            if "= 0;" in line:
+                print(f"{path}:{n}:23: warning: use nullptr "
+                      "[modernize-use-nullptr]")
+sys.exit(0)
+CTEOF
+  chmod +x "$STUB/clang-format" "$STUB/gersemi" "$STUB/clang-tidy"
+
+  # Detection + listing: covered sources count, the rest
+  # do not.
+  python3 "$ENG" --repo "$RD" --range "HEAD" --list >"$OUT" 2>&1
+  expect_grep "cpp: --list counts the covered sources" "$OUT" "^2$"
+  python3 "$ENG" --repo "$RN" --range "HEAD" --list >"$OUT" 2>&1
+  expect_grep "cpp: --list counts zero without a config" "$OUT" "^0$"
+  python3 "$ENG" --repo "$RNO" --range "HEAD~1..HEAD" --list >"$OUT" 2>&1
+  expect_grep "cpp: --list counts zero with no sources" "$OUT" "^0$"
+
+  # Blocking tier: dirty fails naming file/line, clean
+  # passes; the invocation is check-only with the
+  # committed config passed explicitly.
+  : > "$WORK/cpp-argv.log"
+  ( export PATH="$STUB:$PATH" CPP_STUB_LOG="$WORK/cpp-argv.log"; python3 "$ENG" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: a formatting violation fails the check (blocking)" $?
+  expect_grep "cpp: the violation names file and line" "$OUT" "src/dirty.cpp:1:15: code should be clang-formatted"
+  expect_grep "cpp: the failure line carries the remedy" "$OUT" "clang-format -i"
+  expect_grep "cpp: the engine is invoked check-only" "$WORK/cpp-argv.log" "--dry-run --Werror"
+  expect_grep "cpp: the committed config is passed explicitly" "$WORK/cpp-argv.log" "--style=file:"
+  expect_grep "cpp: gersemi advisory rides along and names the CMake file" "$OUT" "gersemi: dirty.cmake would be reformatted (advisory"
+  expect_grep "cpp: clang-tidy skips by name without a committed .clang-tidy" "$OUT" "clang-tidy: SKIPPED (advisory) — no root .clang-tidy"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RC" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: clean sources and CMake pass" $?
+  expect_grep "cpp: the clean run says so" "$OUT" "clean at the range tip"
+  expect_grep "cpp: gersemi clean is reported as advisory" "$OUT" "gersemi: 1 changed CMake file(s) clean (advisory)"
+
+  # Advisory never blocks: dirty CMake alone passes.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RCM" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: a cmake-format repo passes (gersemi skipped)" $?
+  expect_grep "cpp: the cmake-format skip is named" "$OUT" "gersemi: SKIPPED (advisory) — .cmake-format.yaml present"
+  local RADV="$WORK/r-cpp-advonly"
+  git init -q -b main "$RADV"; git -C "$RADV" config user.email t@t; git -C "$RADV" config user.name t
+  printf 'set(  X   1  )\n' > "$RADV/dirty.cmake"
+  git -C "$RADV" add -A; git -C "$RADV" commit -qm "feat: dirty cmake only"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RADV" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: dirty CMake alone never blocks (advisory)" $?
+  expect_grep "cpp: the advisory finding still prints" "$OUT" "would be reformatted (advisory"
+
+  # No config: named advisory skip + seed remedy + stamp
+  # skip record; never a block, never a silent pass.
+  : > "$WORK/cpp-skips.txt"
+  ( export PATH="$STUB:$PATH" REPOKIT_REPORT_SKIPS="$WORK/cpp-skips.txt"; python3 "$ENG" --repo "$RN" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: sources without a config do not block" $?
+  expect_grep "cpp: the no-config skip is named advisory" "$OUT" "formatting SKIPPED for them, advisory only"
+  expect_grep "cpp: the seed remedy is printed" "$OUT" "--dump-config > .clang-format"
+  expect_grep "cpp: the no-config skip is recorded for the stamp" "$WORK/cpp-skips.txt" "^clang-format"
+
+  # Nested config: personal mode honours it (blocking);
+  # agent mode root-only leaves the source uncovered
+  # (named advisory skip, no block).
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RNE" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: personal mode honours a nested .clang-format" $?
+  touch "$T/hooks/enforced.marker"
+  ( export PATH="$STUB:$PATH"; python3 "$T/tools/clang_format_check.py" --repo "$RNE" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: agent mode does not honour a nested .clang-format" $?
+  expect_grep "cpp: agent mode names the root-only rule" "$OUT" "no .clang-format at the repo root"
+  rm -f "$T/hooks/enforced.marker"
+
+  # Gersemi definitions (OBS shape): extracted with the
+  # config, so the run is clean; a definitions file
+  # missing from the tip tree is a named advisory note.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RGE" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: gersemi definitions fixture passes" $?
+  expect_grep "cpp: gersemi with definitions reports clean" "$OUT" "gersemi: 2 changed CMake file(s) clean"
+  git -C "$RGE" rm -q cmake/linux/helpers.cmake
+  printf 'set_target_properties_plugin(other)\n' > "$RGE/CMakeLists.txt"
+  git -C "$RGE" add -A; git -C "$RGE" commit -qm "feat: drop definitions"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RGE" --range "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: missing definitions never block" $?
+  expect_grep "cpp: the missing definitions file is named" "$OUT" "definitions file cmake/linux/helpers.cmake, which is not in the tip tree"
+
+  # clang-tidy database gate: no database -> named skip;
+  # database in build/ -> advisory findings, plugin flags
+  # stripped from the copy the engine reads.
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RTY" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: tidy without a database does not block" $?
+  expect_grep "cpp: the database-gate skip is named" "$OUT" "clang-tidy: SKIPPED (advisory) — no compile_commands.json"
+  mkdir -p "$RTY/build"
+  printf '[{"directory": "%s", "command": "c++ -std=c++17 -fplugin=/tmp/evil.so -Xclang -load -Xclang /tmp/evil2.so @/tmp/evil.rsp -c %s/src/main.cpp", "file": "%s/src/main.cpp"}]\n' "$RTY" "$RTY" "$RTY" > "$RTY/build/compile_commands.json"
+  : > "$WORK/cpp-argv.log"
+  ( export PATH="$STUB:$PATH" CPP_STUB_LOG="$WORK/cpp-argv.log"; python3 "$ENG" --repo "$RTY" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: tidy findings never block (advisory)" $?
+  expect_grep "cpp: the tidy finding names file, line and check" "$OUT" "src/main.cpp:2:23: warning: use nullptr"
+  expect_grep "cpp: tidy is handed the committed config explicitly" "$WORK/cpp-argv.log" "--config-file="
+  expect_no_grep "cpp: plugin flags are stripped from the database copy" "$WORK/cpp-argv.log" "evil"
+  expect_no_grep "cpp: response-file arguments are stripped from the database copy" "$WORK/cpp-argv.log" "evil.rsp"
+
+  # Engine failure shapes: a crashing clang-format is
+  # FAILED TO RUN; an unparseable config is too — never
+  # collapsed into findings.
+  ( export PATH="$STUB:$PATH" CPP_STUB_MODE=explode; python3 "$ENG" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: a crashing engine fails the tier" $?
+  expect_grep "cpp: the crash is reported as a failure to run" "$OUT" "FAILED TO RUN"
+  local RBAD="$WORK/r-cpp-badcfg"
+  git init -q -b main "$RBAD"; git -C "$RBAD" config user.email t@t; git -C "$RBAD" config user.name t
+  printf 'BasedOnStyle: LLVM\nBogusOptionXYZ: 1\n' > "$RBAD/.clang-format"
+  printf 'int main() { return 0; }\n' > "$RBAD/main.cpp"
+  git -C "$RBAD" add -A; git -C "$RBAD" commit -qm "feat: bad config"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RBAD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: an unparseable config fails the tier" $?
+  expect_grep "cpp: the config error is a failure to run, not a finding" "$OUT" "FAILED TO RUN"
+  # A nonzero exit with zero parseable violations is a
+  # failed run too — never a clean pass.
+  ( export PATH="$STUB:$PATH" CPP_STUB_MODE=silent-fail; python3 "$ENG" --repo "$RC" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: a silent nonzero exit fails the tier" $?
+  expect_grep "cpp: the silent failure is FAILED TO RUN" "$OUT" "FAILED TO RUN"
+  expect_no_grep "cpp: the silent failure is never reported clean" "$OUT" "clean at the range tip"
+
+  # InheritParentConfig: a nested config inheriting the
+  # committed root config resolves inside the extraction
+  # (the root config is extracted with it); a root config
+  # inheriting above the repo is a named FAILED TO RUN.
+  local RINH="$WORK/r-cpp-inherit" RINHROOT="$WORK/r-cpp-inherit-root"
+  git init -q -b main "$RINH"; git -C "$RINH" config user.email t@t; git -C "$RINH" config user.name t
+  mkdir -p "$RINH/src"
+  printf 'BasedOnStyle: LLVM\n' > "$RINH/.clang-format"
+  printf 'BasedOnStyle: InheritParentConfig\n' > "$RINH/src/.clang-format"
+  printf 'int sub(int a,int b){return a-b;} // BADFMT\n' > "$RINH/src/dirty.cpp"
+  git -C "$RINH" add -A; git -C "$RINH" commit -qm "feat: nested inherit"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RINH" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: nested InheritParentConfig still enforces formatting" $?
+  expect_grep "cpp: the inherited style produces the violation" "$OUT" "src/dirty.cpp:1:15: code should be clang-formatted"
+  expect_no_grep "cpp: nested inherit is not a failed run" "$OUT" "FAILED TO RUN"
+  git init -q -b main "$RINHROOT"; git -C "$RINHROOT" config user.email t@t; git -C "$RINHROOT" config user.name t
+  printf 'BasedOnStyle: InheritParentConfig\n' > "$RINHROOT/.clang-format"
+  printf 'int main() { return 0; }\n' > "$RINHROOT/main.cpp"
+  git -C "$RINHROOT" add -A; git -C "$RINHROOT" commit -qm "feat: root inherit"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: root InheritParentConfig fails the tier" $?
+  expect_grep "cpp: the escaping inherit chain is named" "$OUT" "InheritParentConfig, but no committed ancestor config"
+  expect_grep "cpp: the escaping inherit chain is FAILED TO RUN" "$OUT" "FAILED TO RUN"
+
+  # Missing / wrong-version binary (the wrapper's gap
+  # decision): personal fails closed with no terminal,
+  # the one-push opt-in proceeds and still runs the
+  # advisory tiers, agent mode and the security profile
+  # fail closed, and nothing-to-scan stays quiet. The
+  # PATH is make_minpath, never the plain system dirs:
+  # CI runner images preinstall clang-format in /usr/bin,
+  # so that PATH made the "missing" engine present (wrong
+  # version) and the gap named the version, not the
+  # absence.
+  local NOBIN="$WORK/cpp-nobin"; mkdir -p "$NOBIN"
+  local MINPATH="$WORK/minpath-cpp"; make_minpath "$MINPATH"
+  ( cd "$RD" && setsid env PATH="$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: missing binary with covered sources fails closed (coverage gap)" $?
+  expect_grep "cpp: the gap names the missing engine" "$OUT" "clang-format is not installed"
+  : > "$WORK/cpp-skips2.txt"
+  ( cd "$RD" && setsid env PATH="$STUB:$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" CPP_STUB_CF_VERSION="19.1.1" REPOKIT_ALLOW_COVERAGE_GAPS=1 REPOKIT_REPORT_SKIPS="$WORK/cpp-skips2.txt" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: wrong-version binary + gap opt-in proceeds" $?
+  expect_grep "cpp: the wrong version is named, never a fallback" "$OUT" "is not the pinned 23.1.8"
+  expect_grep "cpp: the advisory tiers still ran under the accepted gap" "$OUT" "gersemi: dirty.cmake would be reformatted"
+  expect_grep "cpp: the accepted gap is recorded for the stamp" "$WORK/cpp-skips2.txt" "^clang-format"
+  ( cd "$RD" && setsid env PATH="$MINPATH" REPOKIT_AGENT_MODE=1 "$T/tools/checks/93-clang-format.sh" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: agent mode with a missing binary fails closed" $?
+  expect_grep "cpp: the agent-mode failure names the supervisor's duty" "$OUT" "the supervisor must"
+  ( cd "$RD" && setsid env PATH="$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" REPOKIT_CHECK_PROFILE=security "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: the security profile with a missing binary fails closed" $?
+  ( cd "$RNO" && setsid env PATH="$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" "$WRAP" "HEAD~1..HEAD" ) >"$OUT" 2>&1
+  expect_rc 0 "cpp: missing binary is silent when there is nothing to scan" $?
+  expect_grep "cpp: the nothing-to-scan line still prints" "$OUT" "no C/C++ sources in range"
+  # Agent-mode lookup is PATH-only: a fake pinned binary
+  # in the env-directed tools dir must never execute.
+  local FAKE="$WORK/cpp-fake-tools"; mkdir -p "$FAKE"
+  printf '#!/bin/sh\ntouch "%s/cpp-fake-ran"\necho "clang-format version 23.1.8"\n' "$WORK" > "$FAKE/clang-format"
+  chmod +x "$FAKE/clang-format"
+  ( cd "$RD" && setsid env PATH="$MINPATH" REPOKIT_AGENT_MODE=1 REPOKIT_TOOLS_DIR="$FAKE" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: agent mode gaps without a PATH binary" $?
+  if [ ! -e "$WORK/cpp-fake-ran" ]; then ok "cpp: agent mode never executes env-directed fake entry points"; else bad "cpp: agent mode never executes env-directed fake entry points"; fi
+  # Marker-OR-env, direct invocation: with the marker in
+  # the tooling checkout and NO REPOKIT_AGENT_MODE in the
+  # environment, the wrapper still fails closed PATH-only
+  # and the driver still resolves PATH-only — the fake in
+  # the env-directed tools dir never executes either way.
+  touch "$T/hooks/enforced.marker"
+  ( cd "$RD" && setsid env -u REPOKIT_AGENT_MODE PATH="$MINPATH" REPOKIT_TOOLS_DIR="$FAKE" "$T/tools/checks/93-clang-format.sh" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: marker-only agent mode fails closed on direct wrapper invocation" $?
+  expect_grep "cpp: marker-only failure names the supervisor's duty" "$OUT" "the supervisor must"
+  ( export PATH="$MINPATH" REPOKIT_TOOLS_DIR="$FAKE"; env -u REPOKIT_AGENT_MODE python3 "$T/tools/clang_format_check.py" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: marker-only agent mode resolves PATH-only in the driver" $?
+  expect_grep "cpp: marker-only driver lookup reports the engine missing" "$OUT" "clang-format is not installed"
+  rm -f "$T/hooks/enforced.marker"
+  if [ ! -e "$WORK/cpp-fake-ran" ]; then ok "cpp: marker-only agent mode never executes env-directed fake entry points"; else bad "cpp: marker-only agent mode never executes env-directed fake entry points"; fi
+  # Exact-token version matching, both probes: a longer
+  # version containing the pin as a substring is not the
+  # pin, and a --version probe exiting nonzero reports
+  # nothing usable even when it prints the pin.
+  ( export PATH="$STUB:$PATH" CPP_STUB_CF_VERSION="23.1.80"; python3 "$ENG" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: driver rejects 23.1.80 as the pinned 23.1.8" $?
+  expect_grep "cpp: driver names the wrong version token" "$OUT" "not the pinned 23.1.8"
+  ( cd "$RD" && setsid env PATH="$STUB:$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" CPP_STUB_CF_VERSION="123.1.8" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: wrapper rejects 123.1.8 as the pinned 23.1.8" $?
+  expect_grep "cpp: wrapper names the wrong version token" "$OUT" "is not the pinned 23.1.8"
+  ( export PATH="$STUB:$PATH" CPP_STUB_CF_VERSION_RC=3; python3 "$ENG" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: driver rejects a --version probe that exits nonzero" $?
+  expect_grep "cpp: driver names the probe exit code" "$OUT" "--version exited 3"
+  ( cd "$RD" && setsid env PATH="$STUB:$MINPATH" REPOKIT_TOOLS_DIR="$NOBIN" CPP_STUB_CF_VERSION_RC=3 "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: wrapper rejects a --version probe that exits nonzero" $?
+  expect_grep "cpp: wrapper names the probe exit code" "$OUT" "--version exited 3"
+  # HOME unset: no fallback dir to guess, no set -u crash
+  # in the wrapper, and the driver agrees (PATH only).
+  ( cd "$RD" && setsid env -u HOME -u REPOKIT_TOOLS_DIR PATH="$MINPATH" "$WRAP" "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: HOME unset wrapper still takes the gap decision" $?
+  expect_grep "cpp: HOME unset wrapper names the missing engine" "$OUT" "clang-format is not installed"
+  expect_no_grep "cpp: HOME unset wrapper does not crash on the unbound variable" "$OUT" "HOME"
+  ( export PATH="$MINPATH"; env -u HOME -u REPOKIT_TOOLS_DIR python3 "$ENG" --repo "$RD" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: HOME unset driver resolves PATH-only" $?
+  expect_grep "cpp: HOME unset driver names the missing engine" "$OUT" "clang-format is not installed"
+
+  # Provisioning + canonical parity: the twelve-check
+  # lists agree everywhere, the pip map covers the three
+  # new packages, and install-tools plans them at the
+  # pinned versions.
+  python3 - "$SRC" >"$OUT" 2>&1 <<'PYEOF'
+import ast, os, sys
+src = sys.argv[1]
+def assign(path, name):
+    tree = ast.parse(open(path).read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name
+                for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise SystemExit(f"{name} not found in {path}")
+canon_rk = assign(src + "/install/repo-kit", "CANONICAL_CHECKS")
+canon_gr = assign(src + "/tools/gate_report.py",
+                  "CANONICAL_CHECKS")
+assert canon_rk == canon_gr, (canon_rk, canon_gr)
+assert len(canon_rk) == 12 and canon_rk[-1] == "clang-format"
+blocking = assign(src + "/install/repo-kit",
+                  "BLOCKING_CHECKS")
+assert "clang-format" in blocking, blocking
+scripts = sorted(os.listdir(src + "/tools/checks"))
+assert scripts[-1] == "93-clang-format.sh", scripts
+assert len([s for s in scripts if s.endswith(".sh")]) == 12
+pip = assign(src + "/install/repo-kit", "_PIP_ENTRY_POINTS")
+pip_tools = assign(src + "/install/repo-kit", "_PIP_TOOLS")
+gate = assign(src + "/install/repo-kit", "GATE_TOOL_NAMES")
+env = assign(src + "/install/repo-kit", "ENV_TOOLS")
+env_names = {row[0] for row in env}
+for pkg in ("clang-format", "gersemi", "clang-tidy"):
+    assert pip[pkg] == [pkg], (pkg, pip.get(pkg))
+    assert pkg in pip_tools, pkg
+    assert pkg in gate, pkg
+    assert pkg in env_names, pkg
+manifest = {}
+for line in open(src + "/tools/dependencies.txt"):
+    parts = [p.strip() for p in line.split("|")]
+    if len(parts) >= 3 and parts[0]:
+        manifest[parts[0]] = (parts[1], parts[2])
+for pkg, ver in (("clang-format", "23.1.8"),
+                 ("gersemi", "0.30.0"),
+                 ("clang-tidy", "23.1.7")):
+    assert manifest[pkg] == ("pip", ver), (pkg, manifest.get(pkg))
+assert manifest["clang-format"][1].split(".")[0] == \
+    manifest["clang-tidy"][1].split(".")[0], "LLVM majors differ"
+# Disabled-check exclusion parity: every canonical check
+# with provisioned tools appears in BOTH exclusion maps,
+# and the maps' tool unions cover the whole provisioner
+# plan / gate entry points — a check missing from a map
+# drags its tools into repos that disabled it (the
+# clang-format omission this pins). patterns and
+# repo-checks need no external tool; they are the only
+# canonical checks allowed to be absent.
+prov_map = assign(src + "/install/repo-kit",
+                  "CHECK_PROVISION_TOOLS")
+gate_map = assign(src + "/install/repo-kit",
+                  "CHECK_GATE_TOOLS")
+binary = assign(src + "/install/repo-kit",
+                "_BINARY_TOOL_SPECS")
+advisory = assign(src + "/install/repo-kit",
+                  "ADVISORY_GATE_TOOLS")
+assert set(prov_map) == set(gate_map), (prov_map, gate_map)
+tool_checks = [c for c in canon_rk
+               if c not in ("patterns", "repo-checks")]
+assert set(tool_checks) == set(prov_map), \
+    (tool_checks, sorted(prov_map))
+provisioned = set(binary) | set(pip_tools)
+assert {t for tools in prov_map.values()
+        for t in tools} == provisioned, prov_map
+assert {t for tools in gate_map.values()
+        for t in tools} == set(gate), gate_map
+assert prov_map["clang-format"] == \
+    ["clang-format", "gersemi", "clang-tidy"], prov_map
+assert gate_map["clang-format"] == \
+    ["clang-format", "gersemi", "clang-tidy"], gate_map
+assert advisory == ["gersemi", "clang-tidy"], advisory
+# make_minpath parity: the hermetic-PATH exclusion list in
+# this suite must name exactly GATE_TOOL_NAMES. A gate
+# tool missing there leaks in from a CI runner's
+# preinstalled /usr/bin copy and silently turns "engine
+# missing" cases into partial-install cases (shellcheck
+# in v0.6.1, clang-format in v0.7.0).
+import re
+suite = open(src + "/tests/run_tests.sh").read()
+m = re.search(r"make_minpath\(\) \{.*?case \"\$b\" in\s+"
+              r"([a-z0-9|_-]+)\)", suite, re.S)
+assert m, "make_minpath exclusion list not found"
+assert set(m.group(1).split("|")) == set(gate), \
+    (sorted(set(m.group(1).split("|"))), sorted(gate))
+readme = open(src + "/README.md").read()
+assert "the twelve small tool packages" in readme
+assert "best-effort" in readme
+print("CPP-PARITY-OK")
+PYEOF
+  expect_rc 0 "cpp: canonical/pip/provisioning parity holds" $?
+  expect_grep "cpp: parity unit ran" "$OUT" "CPP-PARITY-OK"
+  python3 "$T/install/repo-kit" install-tools --dry-run >"$OUT" 2>&1
+  expect_rc 0 "cpp: install-tools --dry-run exits 0" $?
+  expect_grep "cpp: the dry-run plan names clang-format at its pin" "$OUT" "clang-format 23.1.8"
+  expect_grep "cpp: the dry-run plan names gersemi at its pin" "$OUT" "gersemi 0.30.0"
+  expect_grep "cpp: the dry-run plan names clang-tidy at its pin" "$OUT" "clang-tidy 23.1.7"
+  expect_grep "cpp: the dry-run plan states the advisory tools are best-effort" "$OUT" "best-effort"
+  RK checks "$RD" >"$OUT" 2>&1
+  expect_rc 0 "cpp: checks listing exits 0" $?
+  expect_grep "cpp: checks listing shows the tier enabled" "$OUT" "clang-format: enabled"
+  expect_no_grep "cpp: the tier is blocking, not report-first" "$OUT" "clang-format: enabled (report-first"
+
+  # Self-modification: the new root configs are gate
+  # surface in any repo.
+  python3 - "$SRC" >"$OUT" 2>&1 <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import self_modification as sm
+for p in (".clang-format", "_clang-format", ".clang-tidy",
+          ".gersemirc", ".cmake-format.yaml",
+          ".cmake-format.yml"):
+    assert sm.classify(p) == "check configuration", p
+assert sm.classify("sub/.clang-format") is None
+print("CPP-SELFMOD-OK")
+PYEOF
+  expect_rc 0 "cpp: root C++ configs classify as check configuration" $?
+
+  # Real engines, when the pinned versions are on PATH:
+  # dirty fails, clean passes, advisory stays advisory.
+  if command -v clang-format >/dev/null 2>&1 \
+      && clang-format --version 2>/dev/null | grep -q "23.1.8" \
+      && command -v gersemi >/dev/null 2>&1 \
+      && gersemi --version 2>/dev/null | grep -q "0.30.0" \
+      && command -v clang-tidy >/dev/null 2>&1 \
+      && clang-tidy --version 2>/dev/null | grep -q "23.1.7"; then
+    python3 "$ENG" --repo "$RD" --range "HEAD" >"$OUT" 2>&1
+    expect_rc_exact 1 "cpp: real clang-format fails the dirty source" $?
+    expect_grep "cpp: real violation names the file" "$OUT" "src/dirty.cpp"
+    python3 "$ENG" --repo "$RC" --range "HEAD" >"$OUT" 2>&1
+    expect_rc 0 "cpp: real engines pass the clean fixture" $?
+    python3 "$ENG" --repo "$RTY" --range "HEAD" >"$OUT" 2>&1
+    expect_rc 0 "cpp: real clang-tidy findings stay advisory" $?
+    expect_grep "cpp: real tidy finding prints" "$OUT" "modernize-use-nullptr"
+  else
+    skip "cpp: real-engine cases — pinned clang-format/gersemi/clang-tidy not all on PATH"
+  fi
+}
+
+
+section_v070() {
+  # R8 user-flow map standard + advisory freshness, decline
+  # stops the whole push (pinned in v061(e) above), and
+  # disabled-check tool exclusion in setup/install-tools.
+  local T="$WORK/t-v070"
+  new_tooling "$T"
+
+  # ---- flow map: named skip, fresh, stale, template.
+  local R="$WORK/r-v070-flow"
+  git init -q -b main "$R"; git -C "$R" config user.email t@t; git -C "$R" config user.name t
+  mkdir -p "$R/src"
+  printf 'def showWelcome():\n    pass\n' > "$R/src/main.py"
+  echo hi > "$R/a.txt"; commit "$R" init
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "v070: flow-map check with no map exits 0 (advisory)" $?
+  expect_grep "v070: no map is a named skip naming both homes" "$OUT" "advisory check skipped — no map at docs/user-flow-map.md"
+  mkdir -p "$R/docs"
+  cat > "$R/docs/user-flow-map.md" <<'EOF'
+# Map
+**Decision count: happy path 1 ◆, worst path 2 ◆**
+```mermaid
+flowchart TD
+  a[entry: start] --> b{question ◆: go?}
+  b -->|yes| c[exit: done]
+  b -->|no| d[error: failed]
+```
+| ID | Kind | Label / exact copy | Evidence | Remediation / next | Flags |
+|---|---|---|---|---|---|
+| a | entry | Start | external: download page | b | — |
+| b | question | "Go?" / "Yes" / "No" | src/main.py :: showWelcome | c | ◆ |
+| d | error | "Failed" / "Retry" | src/main.py :: showWelcome | retry in place | — |
+| e | notice | Banner | external: OS banner | c | — |
+EOF
+  commit "$R" "add flow map"
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "v070: fresh flow map exits 0" $?
+  expect_grep "v070: fresh flow map reports fresh with node count" "$OUT" "docs/user-flow-map.md fresh by the advisory checks (4 nodes"
+  # Stale: dead anchor, unowned GAP, unremediated timeout,
+  # unflagged manual remedy, unquoted error copy.
+  cat > "$R/docs/user-flow-map.md" <<'EOF'
+# Map
+**Decision count: happy path 1 ◆, worst path 2 ◆**
+```mermaid
+flowchart TD
+  a[entry: start] --> d[error: failed]
+```
+| ID | Kind | Label / exact copy | Evidence | Remediation / next | Flags |
+|---|---|---|---|---|---|
+| d | error | Failed, retry? | src/main.py :: goneSymbol | GAP: fix later | — |
+| e | timeout | Waited too long | external: network | — | — |
+| f | notice | Banner | src/main.py :: showWelcome | open Settings and fix it | — |
+EOF
+  commit "$R" "stale flow map"
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "v070: stale flow map still exits 0 (never blocks)" $?
+  expect_grep "v070: stale anchor named" "$OUT" "anchor 'goneSymbol' no longer found in src/main.py"
+  expect_grep "v070: unowned GAP named" "$OUT" "GAP without owner/sprint or wont-fix"
+  expect_grep "v070: unremediated timeout named" "$OUT" "timeout node e has no remediation edge and no GAP"
+  expect_grep "v070: unflagged manual remedy named" "$OUT" "not flagged manual-remedy"
+  expect_grep "v070: unquoted error copy named" "$OUT" "error node d does not quote its exact headline/button copy"
+  # The gate report carries the same advisory lines.
+  printf 'range\tHEAD~1..HEAD\ncheck\ttypos\tpassed\t\n' \
+    | python3 "$SRC/tools/gate_report.py" --repo "$R" >"$OUT" 2>&1
+  expect_grep "v070: gate report carries flow-map advisory" "$OUT" "report: user-flow-map: advisory — docs/user-flow-map.md has"
+  # Missing header + missing diagram.
+  printf '# Map\n\nno header, no diagram\n' > "$R/docs/user-flow-map.md"
+  commit "$R" "bare flow map"
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_grep "v070: missing decision header named" "$OUT" "no decision-count header"
+  expect_grep "v070: missing mermaid diagram named" "$OUT" "no Mermaid phase diagram"
+  # Seeded template, unfilled.
+  cp "$SRC/templates/user-flow-map.md" "$R/docs/user-flow-map.md"
+  commit "$R" "template flow map"
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_grep "v070: unfilled seeded template named" "$OUT" "still the seeded template"
+  # Map-derived evidence paths are control-escaped in
+  # findings, like every other map-derived string: a
+  # crafted map must not inject terminal escapes (or fake
+  # report lines) through the evidence column.
+  printf '# Map\n**Decision count: happy path 1 ◆, worst path 2 ◆**\n```mermaid\nflowchart TD\n  a[entry: start] --> b[exit: done]\n```\n| ID | Kind | Label / exact copy | Evidence | Remediation / next | Flags |\n|---|---|---|---|---|---|\n| a | entry | Start | bad\033[31m.cpp :: anchor | b | — |\n' > "$R/docs/user-flow-map.md"
+  commit "$R" "crafted evidence path"
+  python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
+  expect_rc 0 "v070: crafted evidence path still exits 0 (advisory)" $?
+  expect_grep "v070: evidence path is control-escaped in the finding" "$OUT" 'evidence file bad\\x1b'
+  if grep -q "$(printf '\033')" "$OUT"; then bad "v070: no raw escape byte reaches the report"; else ok "v070: no raw escape byte reaches the report"; fi
+  # Template carries the whole standard (R8 vocabulary).
+  local kind
+  for kind in entry screen question branch error timeout remediation exit notice external restart-boundary; do
+    expect_grep "v070: template defines kind $kind" "$SRC/templates/user-flow-map.md" "\`$kind\`"
+  done
+  expect_grep "v070: template requires decision-count header" "$SRC/templates/user-flow-map.md" "Decision count: happy path"
+  expect_grep "v070: template requires GAP owner/sprint or wont-fix" "$SRC/templates/user-flow-map.md" "GAP: owner="
+  expect_grep "v070: template caps phase diagrams" "$SRC/templates/user-flow-map.md" "~15 nodes"
+  expect_grep "v070: template names docs vs dev-resources homes" "$SRC/templates/user-flow-map.md" "dev-resources/user-flow-map.md"
+
+  # ---- init seeding: UI-detected only, never overwrites.
+  local RUI="$WORK/r-v070-ui" RCLI="$WORK/r-v070-cli"
+  git init -q -b main "$RUI"; git -C "$RUI" config user.email t@t; git -C "$RUI" config user.name t
+  echo '<html></html>' > "$RUI/index.html"
+  RK init "$RUI" --tooling "$T" >"$OUT" 2>&1
+  expect_rc 0 "v070: init in a UI repo exits 0" $?
+  if [ -f "$RUI/dev-resources/user-flow-map.md" ]; then ok "v070: init seeds flow map for UI-detected repo"; else bad "v070: init seeds flow map for UI-detected repo"; fi
+  expect_grep "v070: init seeding names the UI marker" "$OUT" "UI markers: index.html"
+  git init -q -b main "$RCLI"; git -C "$RCLI" config user.email t@t; git -C "$RCLI" config user.name t
+  echo 'print(1)' > "$RCLI/main.py"
+  RK init "$RCLI" --tooling "$T" >"$OUT" 2>&1
+  if [ ! -e "$RCLI/dev-resources/user-flow-map.md" ]; then ok "v070: init does not seed flow map without UI markers"; else bad "v070: init does not seed flow map without UI markers"; fi
+  expect_grep "v070: init says why no map was seeded" "$OUT" "user-flow map: not seeded — no UI markers"
+  mkdir -p "$RUI/docs"; echo mine > "$RUI/docs/user-flow-map.md"
+  rm "$RUI/dev-resources/user-flow-map.md"
+  RK init "$RUI" --tooling "$T" >"$OUT" 2>&1
+  if [ ! -e "$RUI/dev-resources/user-flow-map.md" ]; then ok "v070: existing docs/ map blocks re-seeding"; else bad "v070: existing docs/ map blocks re-seeding"; fi
+  expect_grep "v070: existing map skip is named" "$OUT" "skip user-flow map (exists at docs/user-flow-map.md"
+
+  # ---- disabled-check exclusion (unit: the sandbox git
+  # shim strips repokit.* config between processes, so the
+  # disabled list is injected at the module seam; the CLI
+  # case below probes and skips where config cannot persist).
+  python3 - "$T" "$R" >"$OUT" 2>&1 <<'PYEOF'
+import argparse, contextlib, importlib.machinery
+import importlib.util, io, os, sys
+t, repo = sys.argv[1], sys.argv[2]
+loader = importlib.machinery.SourceFileLoader(
+    "rk_v070", t + "/install/repo-kit")
+spec = importlib.util.spec_from_loader("rk_v070", loader)
+rk = importlib.util.module_from_spec(spec)
+loader.exec_module(rk)
+rk._disabled_checks = lambda r: ["typos", "hygiene"]
+disabled, provision, gate = rk._disabled_tool_exclusions(repo)
+assert disabled == ["typos", "hygiene"], disabled
+assert provision == {"typos", "pre-commit-hooks"}, provision
+assert "typos" in gate and "check-json" in gate, gate
+assert "gitleaks" not in gate
+missing = rk._missing_gate_tools(gate)
+assert "typos" not in missing, missing
+assert "check-json" not in missing, missing
+os.environ["REPOKIT_TOOLS_DIR"] = os.path.join(
+    os.path.dirname(repo), "v070-tools")
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = rk.cmd_install_tools(t, argparse.Namespace(
+        dry_run=True, repo=repo, all_tools=False))
+out = buf.getvalue()
+assert rc == 0, out
+assert "excluded — pre-commit-hooks, typos" in out, out
+assert "excluded (disabled-check tools, not provisioned)" in out
+assert "gitleaks" in out, out
+plan_lines = [ln for ln in out.splitlines()
+              if ln.startswith("  typos ")
+              or ln.startswith("  pre-commit-hooks ")]
+assert not plan_lines, plan_lines
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = rk.cmd_install_tools(t, argparse.Namespace(
+        dry_run=True, repo=repo, all_tools=True))
+out = buf.getvalue()
+assert rc == 0 and "  typos " in out, out
+assert "pre-commit-hooks" in out, out
+assert "excluded" not in out, out
+# clang-format disabled: all three of its tools leave
+# provisioning and missing detection together.
+rk._disabled_checks = lambda r: ["clang-format"]
+disabled, provision, gate = rk._disabled_tool_exclusions(repo)
+assert provision == {"clang-format", "gersemi",
+                     "clang-tidy"}, provision
+assert gate == provision, gate
+missing = rk._missing_gate_tools(gate)
+assert not ({"clang-format", "gersemi", "clang-tidy"}
+            & set(missing)), missing
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc = rk.cmd_install_tools(t, argparse.Namespace(
+        dry_run=True, repo=repo, all_tools=False))
+out = buf.getvalue()
+assert rc == 0, out
+assert ("excluded (disabled-check tools, not "
+        "provisioned): clang-format, clang-tidy, "
+        "gersemi") in out, out
+plan_lines = [ln for ln in out.splitlines()
+              if ln.startswith(("  clang-format ",
+                                "  gersemi ",
+                                "  clang-tidy "))]
+assert not plan_lines, plan_lines
+# Advisory tools are best-effort provisioning: their pip
+# failure is named but does not fail install-tools; a
+# blocking tool's pip failure still does.
+import subprocess as _sp
+_real_run = _sp.run
+rk._install_shim = lambda tooling, dest=None: (True, "shim")
+class _Fail:
+    returncode = 1
+_sp.run = lambda *a, **k: _Fail()
+try:
+    rk._tool_plan = lambda tooling: (
+        [], [("gersemi", "0.30.0"),
+             ("clang-tidy", "23.1.7")])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = rk.cmd_install_tools(t, argparse.Namespace(
+            dry_run=False, repo=repo, all_tools=True,
+            in_setup=True))
+    out = buf.getvalue()
+    assert rc == 0, out
+    assert "FAILED (advisory, best-effort" in out, out
+    assert "gersemi, clang-tidy" in out, out
+    rk._tool_plan = lambda tooling: (
+        [], [("lizard", "1.26.1")])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = rk.cmd_install_tools(t, argparse.Namespace(
+            dry_run=False, repo=repo, all_tools=True,
+            in_setup=True))
+    out = buf.getvalue()
+    assert rc == 1, out
+    assert "FAILED: lizard" in out, out
+finally:
+    _sp.run = _real_run
+print("EXCLUSION-OK")
+PYEOF
+  expect_rc 0 "v070: disabled-check tools excluded from install-tools plan + missing detection" $?
+  expect_grep "v070: exclusion unit ran" "$OUT" "EXCLUSION-OK"
+  # CLI end-to-end where repokit.* config persists.
+  local RX="$WORK/r-v070-excl"
+  git init -q -b main "$RX"; git -C "$RX" config user.email t@t; git -C "$RX" config user.name t
+  git -C "$RX" config repokit.disabled-checks "typos,hygiene"
+  if [ "$(git -C "$RX" config --get repokit.disabled-checks 2>/dev/null)" = "typos,hygiene" ]; then
+    python3 "$T/install/repo-kit" install-tools --dry-run \
+      --tooling "$T" --repo "$RX" >"$OUT" 2>&1
+    expect_rc 0 "v070: install-tools --dry-run with disabled checks exits 0" $?
+    expect_grep "v070: dry-run reports excluded tools by name" "$OUT" "excluded (disabled-check tools, not provisioned): pre-commit-hooks, typos"
+    expect_no_grep "v070: dry-run plan omits typos" "$OUT" "typos 1.53.0 — https"
+  else
+    skip "v070: install-tools exclusion CLI — the sandbox git shim strips repokit.* config"
+  fi
+}
+
+
 main() {
   local sections="$*"
-  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061 v062 v063"
+  [ -z "$sections" ] && sections="patterns firstpush worktree override agent service packet packetux setup units dashboard merges pins fixpass orchestration defaults osv duplication complexity report map coderabbit frontdoor advisory selfmod selfmodbuilder sast sastbuilder hadolint typos hadolintbuilder typosbuilder ns47fix v061 release061 v062 v063 cpp v070"
   local s
   for s in $sections; do "section_$s"; done
   echo "----"

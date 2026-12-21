@@ -72,9 +72,12 @@ Setup installs a plain `repo-kit` command into `~/.local/bin` (the same folder t
   default to yes; answer `n` to any you don't want. Skip everything
   now if you like: re-running setup later offers to add to the
   list, so you can add your details whenever you're ready.
-- **Install the missing check tools now? [Y/n]** — the nine small tool packages
+- **Install the missing check tools now? [Y/n]** — the twelve small tool packages
   the checks use. Yes (Enter) downloads them, pinned to
   exact versions and verified by checksum, into `~/.local/bin`.
+  Two of them (gersemi and clang-tidy) power advisory tiers
+  only and are best-effort: if either fails to install, setup
+  still succeeds and that tier skips by name when it runs.
   No leaves them missing; setup prints the one command that installs
   them later. They are free, need no account, and the checks
   themselves never download anything when they run.
@@ -111,7 +114,7 @@ Any time after that:
 ### What happens when you push
 
 Pushing works the way it always did. Before anything is sent,
-repo-kit runs eleven checks over what you're about to publish:
+repo-kit runs twelve checks over what you're about to publish:
 
 | Check | In plain words | Can it stop the push? |
 |---|---|---|
@@ -126,6 +129,7 @@ repo-kit runs eleven checks over what you're about to publish:
 | sast | Dangerous code patterns (for example `eval` on outside input) | No — report only |
 | hadolint | Mistakes in Dockerfiles | Yes |
 | typos | Spelling mistakes in text and filenames | Yes |
+| clang-format | C/C++ formatting (plus CMake and clang-tidy advice) | Yes, for formatting |
 
 A check with nothing to check just passes quietly — no Dockerfiles
 means the hadolint check has nothing to do, and that's a pass, not
@@ -175,7 +179,7 @@ escapes, shortest-lived first:
 
 ### What runs by default, and what doesn't
 
-- **On by default:** the eleven local checks above, in projects you
+- **On by default:** the twelve local checks above, in projects you
   enrolled. Nothing else.
 - **Opt-in, setup asks first:** GitHub CI (the same checks plus a
   project dashboard page on GitHub Pages), the codebase map kept
@@ -209,9 +213,11 @@ requests on repos where you enabled it.
   them); they are ordinary programs other things may use, and
   leaving them is harmless. If you want them gone, delete these
   files from that folder: `gitleaks`, `shellcheck`, `osv-scanner`,
-  `jscpd`, `opengrep`, `hadolint`, `typos`. (Two more, `lizard` and
-  the pre-commit-hooks package, were installed as Python packages;
-  `pip uninstall lizard pre-commit-hooks` removes those.)
+  `jscpd`, `opengrep`, `hadolint`, `typos`. (The rest — `lizard`,
+  `clang-format`, `gersemi`, `clang-tidy` and the pre-commit-hooks
+  package — were installed as Python packages;
+  `pip uninstall lizard clang-format gersemi clang-tidy pre-commit-hooks`
+  removes those.)
 
 ### Where to go next
 
@@ -257,7 +263,7 @@ inside this checkout) or, for CI, one workflow line:
 | Bring a public GitHub repo up to the setup standard — repo settings, security features, the `main` branch ruleset | `repo-kit provision OWNER/REPO [--variant A\|B] [--dry-run]` |
 | Build a review packet for everything committed since the last one — to hand to any reviewer | `repo-kit packet` (plain surface: `--show-base`, `--set-base`, `--list-commits`, `--from N`, `--pick`, `--expand PATH`, `--fresh-reviewer`; memory: `--history`, `--rollback N`, `--reset`; power-user start: `--base REF`) |
 | Keep a current codebase map in the repo — file tree, per-folder symbols, dependency sketch — so any agent or human who opens it reuses what already exists instead of reinventing it | `repo-kit map [REPO]` once, to adopt it — the provisioned CI keeps it fresh from there (manual regeneration is the same command) |
-| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.3` |
+| Use the dashboard + gate in CI, installing nothing locally | A thin caller workflow ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.7.0` |
 
 ## The pieces
 
@@ -273,7 +279,7 @@ inside this checkout) or, for CI, one workflow line:
 ## Consuming, in practice
 
 - **CI is a library call.** A project's `.github/workflows/gate.yml` is
-  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.6.3`.
+  ~15 lines ending in `uses: <owner>/pareto-repo-kit/.github/workflows/gate.yml@v0.7.0`.
   Pin a version like any dependency; bump deliberately.
 - **In-repo files are copied, not synced.** `repo-kit init` copies only
   `templates/` content (plus the thin caller workflows) into the target
@@ -454,7 +460,7 @@ in personal mode, and nothing else:
    new to that remote — for a brand-new branch, what your
    remote-tracking refs say the server doesn't have yet. The
    ranges are kept in a shell variable, never a temp file.
-3. For each range it runs the eleven checks in order — patterns +
+3. For each range it runs the twelve checks in order — patterns +
    format reminders, gitleaks, file hygiene, shellcheck, the
    repo's own declared checks (the orchestration tier: the
    repo's format-check / lint / build / test commands, run and
@@ -484,26 +490,44 @@ in personal mode, and nothing else:
    typos spell checker over the text files the range changes,
    filenames included — findings fail the push naming file,
    line, typo and correction; a repo's own `_typos.toml` is
-   honoured in personal mode only) — each
+   honoured in personal mode only), and clang-format (a
+   blocking tier: the pinned clang-format in check-only mode
+   over the C/C++ sources the range changes, against the
+   repo's own committed `.clang-format` — no config means a
+   named advisory skip with the seed remedy, never formatting
+   to an unchosen default, and a clang-format of any other
+   version is a coverage gap, never a fallback, because its
+   output drifts by version; the same check carries two
+   advisory sub-tiers that print and never block: gersemi
+   over changed CMake files, skipped by name in a repo that
+   formats CMake with cmake-format, and clang-tidy over
+   changed C/C++ sources only when a `compile_commands.json`
+   already exists at the repo root or in `build/` and a root
+   `.clang-tidy` is committed — the kit never generates a
+   compilation database) — each
    with its standard input closed, so no check can eat the ref
    lines meant for the next range. The first four checks grade
    the range's **committed blobs**, not your working tree —
    and so do osv-scanner, duplication, complexity, sast,
-   hadolint and typos,
+   hadolint, typos and clang-format,
    which extract the tip's lockfiles and code files from the object
    store: uncommitted edits neither launder a bad commit nor
    block a good one. (Two stated exceptions: the orchestration
    tier, whose repo-declared commands operate on the checkout
-   as they would in the repo's CI; and the complexity tier's
+   as they would in the repo's CI; the complexity tier's
    coverage report, which exists only in the working tree —
    the tier is report-first and its report names every report
-   file it read.)
+   file it read; and the clang-tidy advisory leg, which needs
+   the build tree its compilation database describes and so
+   reads the working-tree copies — it never blocks, so the
+   exception can only cost advice.)
 4. A hard failure (a pattern match, a secret, a lint error in a
    committed shell script) fails the push. Warnings — commit
    format, plan-step reminders — never do.
 5. A check that **cannot run** — no pattern list, or the
    gitleaks, shellcheck, osv-scanner, jscpd, opengrep,
-   hadolint or typos binary, or the lizard package, missing — is a
+   hadolint or typos binary, or the lizard or clang-format
+   package, missing — is a
    *coverage gap*, not a skip: on a
    terminal it asks, per gap, whether to proceed (the answer
    lasts for that push only); with no terminal it fails the push
@@ -561,8 +585,8 @@ It follows the same contract as the other slots: it runs
 from the repo root, after `test`; its exit code decides
 pass or fail; and its result is reported per command in the
 tier's output and inside the stamp's `repo-checks` record
-(the stamp still accounts exactly eleven checks — `custom`
-is not a twelfth check, and it is not a plugin or hook
+(the stamp still accounts exactly twelve checks — `custom`
+is not a thirteenth check, and it is not a plugin or hook
 system). It is **user-owned and hand-written only**: it is
 absent unless you write it, setup never asks about it,
 offers it or installs it, and no drift notice will suggest
@@ -854,7 +878,8 @@ scanner's input.
 
 - `tools/` — renderer + gate checks + `checks/` dispatcher scripts
   (pattern/format, gitleaks, file hygiene, shellcheck, repo-checks,
-  osv-scanner, duplication, complexity, sast, hadolint, typos) +
+  osv-scanner, duplication, complexity, sast, hadolint, typos,
+  clang-format) +
   `pattern_service.py`, the host-side scan service +
   `dependencies.txt`, the external-tool dependency manifest
 - `.github/workflows/` — the reusable workflows projects call

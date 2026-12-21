@@ -6319,3 +6319,9 @@ git-config off-switch named in menu, no auto-ignore; agent
 mode hard-fails with remedy); CODEOWNERS escalation (R10:
 non-owner PR touching CODEOWNERS hard-fails in CI, owner
 merges via bypass; CODEOWNERS in self-modification sets).
+
+ns-72 — v0.7.0: C++ support (clang-format canonical 12th
+check, pip pin 23.1.8; gersemi + clang-tidy advisory tiers
+inside it, tidy database-gated), user-flow map standard
+(R8) + advisory freshness, decline stops whole push,
+disabled-check tools excluded from setup provisioning.

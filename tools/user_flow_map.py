@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""The user-flow map freshness check (R8, 2026-12-16):
+advisory only, never blocks a push.
+
+Repo-kit governs the map, it does not generate it (no tool
+extracts a user journey; half of one — installer, OS
+prompts, remediation — is not in the code). The standard
+lives in templates/user-flow-map.md, seeded by `repo-kit
+init` into dev-resources/ for UI-detected projects; an
+end-user product keeps its map at docs/user-flow-map.md.
+This module is the deterministic freshness leg the gate
+report carries, the sibling of the codebase map's staleness
+note: when a map is committed at the range tip, check what
+a script can check —
+
+- the decision-count header (happy/worst, with ◆ markers);
+- Mermaid phase diagrams present (fences, ~15 nodes each);
+- evidence anchors still grep-able: `path :: anchor` means
+  the path exists at the tip and the anchor string is in
+  that file (file + symbol/string, never line numbers);
+  `external:` evidence is explicitly unprovable and passes;
+- every error/timeout node has a remediation edge (a
+  non-empty Remediation/next cell) or a GAP: marker, and
+  every GAP: names an owner/sprint or an explicit wont-fix;
+- question/error nodes quote their exact headline/button
+  copy;
+- a remediation that sends the person off by hand (Settings,
+  manually, …) carries the manual-remedy flag.
+
+No map at either location is a NAMED skip, not silence: the
+report says the check did not run and where a map would
+live. Findings are advisory lines; this module returns text
+only and its CLI exits 0 however stale the map is. It reads
+the committed tree at the tip (blobs, like every other gate
+input), never the working tree. Map-derived text printed
+back is control-character-escaped: a crafted map must not
+fake report lines.
+"""
+
+import argparse
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_blobs  # noqa: E402
+
+MAP_PATHS = ("docs/user-flow-map.md",
+             "dev-resources/user-flow-map.md")
+TEMPLATE_MARKER = "repo-kit: user-flow-map template"
+KINDS = ("entry", "screen", "question", "branch", "error",
+         "timeout", "remediation", "exit", "notice",
+         "external", "restart-boundary")
+PHASE_NODE_CAP = 15
+MAX_FINDING_LINES = 20
+ANCHOR_FILE_CAP = 1024 * 1024
+
+_DECISION_RX = re.compile(
+    r"decision count:.*?happy\D*(\d+).*?worst\D*(\d+)",
+    re.IGNORECASE | re.DOTALL)
+_MERMAID_RX = re.compile(r"```mermaid\s*\n(.*?)```",
+                         re.DOTALL)
+_NODE_ID_RX = re.compile(
+    r"(?m)^\s*([A-Za-z][\w-]*)\s*(?:-->|---|-\.->|==>|"
+    r"[\[({])")
+_GAP_RX = re.compile(r"GAP:\s*([^\n|]*)")
+_GAP_OWNED_RX = re.compile(
+    r"owner\s*=|sprint\s*=|wont-fix|won't fix",
+    re.IGNORECASE)
+_MANUAL_RX = re.compile(
+    r"\b(settings|preferences|manually|by hand|"
+    r"config file|restart the (app|computer))\b",
+    re.IGNORECASE)
+_QUOTED_RX = re.compile(r'"[^"]+"|“[^”]+”')
+
+
+def _clean(text):
+    """Escape control characters in map-derived text (the
+    coverage_gap scheme, minus ASCII-only: ◆ and friends in
+    node labels are legitimate map content)."""
+    return "".join(
+        ch if (ord(ch) >= 32 and ord(ch) != 127)
+        else f"\\x{ord(ch):02x}" for ch in text)
+
+
+def _tree_blobs(repo, tip):
+    raw = check_blobs._git(repo, "ls-tree", "-r", "-z", tip)
+    blobs = {}
+    for entry in raw.split(b"\x00"):
+        meta, _, path = entry.partition(b"\t")
+        fields = meta.split(b" ")
+        if len(fields) == 3 and fields[1] == b"blob" and path:
+            blobs[path.decode("utf-8",
+                              "surrogateescape")] = \
+                fields[2].decode("ascii")
+    return blobs
+
+
+def _node_rows(text):
+    """Node-table rows: markdown table rows whose second
+    cell is a known kind. Returns dicts with the standard's
+    columns (ID | Kind | Label | Evidence | Remediation |
+    Flags); short rows pad with empty cells so the checks
+    below name what is missing instead of crashing."""
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in
+                 line.strip("|").split("|")]
+        if len(cells) < 2 or cells[1] not in KINDS:
+            continue
+        cells += [""] * (6 - len(cells))
+        rows.append({"id": cells[0], "kind": cells[1],
+                     "label": cells[2], "evidence": cells[3],
+                     "remediation": cells[4],
+                     "flags": cells[5]})
+    return rows
+
+
+def _check_map(repo, blobs, path, text):
+    """Advisory finding strings for one map (empty = fresh
+    by every deterministic check this module owns)."""
+    findings = []
+    if TEMPLATE_MARKER in text:
+        return [f"{path} is still the seeded template "
+                "(examples unreplaced) — fill in the real "
+                "journey or delete the file"]
+    if not _DECISION_RX.search(text):
+        findings.append(
+            "no decision-count header (want a line like "
+            "'Decision count: happy path N ◆, worst path "
+            "M ◆')")
+    elif "◆" not in text:
+        findings.append(
+            "decision-count header present but no ◆ "
+            "decision markers in the map")
+    diagrams = _MERMAID_RX.findall(text)
+    if not diagrams:
+        findings.append(
+            "no Mermaid phase diagram (want one ```mermaid "
+            "flowchart per journey phase)")
+    for i, diagram in enumerate(diagrams, 1):
+        if "flowchart" not in diagram and \
+                "graph " not in diagram:
+            findings.append(
+                f"Mermaid block {i} declares no flowchart/"
+                "graph")
+        nodes = set(_NODE_ID_RX.findall(diagram))
+        if len(nodes) > PHASE_NODE_CAP:
+            findings.append(
+                f"phase diagram {i} has ~{len(nodes)} nodes "
+                f"(cap ~{PHASE_NODE_CAP}) — split it by "
+                "journey phase")
+    for m in _GAP_RX.finditer(text):
+        if not _GAP_OWNED_RX.search(m.group(1)):
+            findings.append(
+                "GAP without owner/sprint or wont-fix: "
+                f"GAP: {_clean(m.group(1).strip())[:80]}")
+    rows = _node_rows(text)
+    if not rows:
+        findings.append(
+            "no node table rows found (want | ID | Kind | "
+            "Label / exact copy | Evidence | Remediation / "
+            "next | Flags | with kinds: "
+            + "/".join(KINDS) + ")")
+    anchor_cache = {}
+    for row in rows:
+        nid = _clean(row["id"]) or "(unnamed)"
+        if row["kind"] in ("error", "timeout"):
+            rem = row["remediation"]
+            if not rem or rem in ("—", "-"):
+                findings.append(
+                    f"{row['kind']} node {nid} has no "
+                    "remediation edge and no GAP: marker")
+        if row["kind"] in ("question", "error") and \
+                not _QUOTED_RX.search(row["label"]):
+            findings.append(
+                f"{row['kind']} node {nid} does not quote "
+                "its exact headline/button copy")
+        if _MANUAL_RX.search(row["remediation"]) and \
+                "manual-remedy" not in row["flags"]:
+            findings.append(
+                f"node {nid}: remediation sends the person "
+                "off by hand but is not flagged "
+                "manual-remedy")
+        ev = row["evidence"].strip("` ")
+        if not ev or ev in ("—", "-"):
+            findings.append(
+                f"node {nid} has no evidence anchor (want "
+                "'path :: anchor' or 'external: …')")
+            continue
+        if ev.lower().startswith("external:"):
+            continue
+        if "GAP:" in ev:
+            continue
+        ev_path, sep, anchor = ev.partition("::")
+        ev_path, anchor = ev_path.strip(), anchor.strip()
+        if not sep or not anchor:
+            findings.append(
+                f"node {nid}: evidence '{_clean(ev)[:80]}' "
+                "is not 'path :: anchor' (file + symbol/"
+                "string, never a line number)")
+            continue
+        blob = blobs.get(ev_path)
+        if blob is None:
+            findings.append(
+                f"node {nid}: evidence file {_clean(ev_path)} is "
+                "not in the tree at this tip (moved or "
+                "deleted?)")
+            continue
+        if ev_path not in anchor_cache:
+            data = check_blobs.blob_bytes(
+                repo, blob, limit=ANCHOR_FILE_CAP)
+            anchor_cache[ev_path] = (
+                None if data is None else
+                data.decode("utf-8", "replace"))
+        body = anchor_cache[ev_path]
+        if body is None:
+            findings.append(
+                f"node {nid}: evidence file {_clean(ev_path)} is "
+                "over the scan bound; anchor freshness "
+                "unverified")
+        elif anchor not in body:
+            findings.append(
+                f"node {nid}: anchor '{_clean(anchor)[:80]}' "
+                f"no longer found in {_clean(ev_path)} (renamed?)")
+    return findings
+
+
+def advisory_lines(repo, tip):
+    """The gate report's user-flow-map lines for a push tip.
+    Always at least the named skip; advisory only — the
+    caller prints these and nothing here can move a verdict
+    or a stamp field."""
+    try:
+        blobs = _tree_blobs(repo, tip)
+    except Exception:
+        return ["user-flow-map: advisory check skipped — "
+                "the range tip's tree could not be read"]
+    present = [p for p in MAP_PATHS if p in blobs]
+    if not present:
+        return ["user-flow-map: advisory check skipped — no "
+                "map at docs/user-flow-map.md (end-user "
+                "product) or dev-resources/user-flow-map.md "
+                "(internal tool); `repo-kit init` seeds the "
+                "standard's template for UI-detected "
+                "projects"]
+    lines = []
+    if len(present) > 1:
+        lines.append(
+            "user-flow-map: advisory — maps exist at BOTH "
+            "docs/ and dev-resources/; keep one home "
+            "(docs/ for end-user products, dev-resources/ "
+            "for internal tools)")
+    for path in present:
+        data = check_blobs.blob_bytes(
+            repo, blobs[path], limit=ANCHOR_FILE_CAP)
+        if data is None:
+            lines.append(
+                f"user-flow-map: advisory — {path} is over "
+                "the scan bound; freshness unverified "
+                "(never blocks a push)")
+            continue
+        text = data.decode("utf-8", "replace")
+        try:
+            findings = _check_map(repo, blobs, path, text)
+        except Exception as exc:  # advisory: never cost the report
+            findings = [f"freshness check could not "
+                        f"complete ({exc})"]
+        if not findings:
+            rows = _node_rows(text)
+            gaps = len(_GAP_RX.findall(text))
+            lines.append(
+                f"user-flow-map: {path} fresh by the "
+                f"advisory checks ({len(rows)} nodes, "
+                f"{gaps} GAP marker(s); anchors grep-able, "
+                "error nodes remediated or GAP-owned)")
+            continue
+        lines.append(
+            f"user-flow-map: advisory — {path} has "
+            f"{len(findings)} freshness finding(s) "
+            "(advisory only, never blocks a push):")
+        for finding in findings[:MAX_FINDING_LINES]:
+            lines.append(f"user-flow-map:   - {finding}")
+        if len(findings) > MAX_FINDING_LINES:
+            lines.append(
+                "user-flow-map:   - … and "
+                f"{len(findings) - MAX_FINDING_LINES} more")
+    return lines
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--repo", default=".")
+    ap.add_argument("--ref", default="HEAD",
+                    help="the commit whose tree carries the "
+                         "map (default HEAD)")
+    args = ap.parse_args(argv)
+    repo = os.path.abspath(args.repo)
+    try:
+        tip = check_blobs._git(
+            repo, "rev-parse", "--verify",
+            args.ref + "^{commit}").decode().strip()
+    except Exception:
+        print("user-flow-map: advisory check skipped — "
+              f"ref {args.ref} could not be read")
+        return 0
+    for line in advisory_lines(repo, tip):
+        print(line)
+    return 0  # advisory only: stale is a report, not a gate
+
+
+if __name__ == "__main__":
+    sys.exit(main())
