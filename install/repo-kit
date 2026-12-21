@@ -87,11 +87,20 @@ def say(msg):
 
 GATE_TOOL_NAMES = ["gitleaks", "shellcheck", "osv-scanner",
                    "jscpd", "lizard", "opengrep", "hadolint",
-                   "typos", "check-merge-conflict",
+                   "typos", "clang-format", "gersemi",
+                   "clang-tidy", "check-merge-conflict",
                    "detect-private-key", "check-json",
                    "check-yaml", "check-toml",
                    "trailing-whitespace-fixer",
                    "end-of-file-fixer"]
+
+# The advisory sub-tiers of the clang-format check: their
+# absence is a named skip in the gate, never a block, so
+# provisioning them is best-effort — a failed install is
+# reported by name but does not fail install-tools or
+# setup, and they never appear in setup's still-missing
+# failure summary.
+ADVISORY_GATE_TOOLS = ["gersemi", "clang-tidy"]
 
 
 def _tools_dir():
@@ -118,8 +127,82 @@ def _which_tool(name):
     return None
 
 
-def _missing_gate_tools():
-    return [n for n in GATE_TOOL_NAMES if not _which_tool(n)]
+def _missing_gate_tools(exclude=()):
+    return [n for n in GATE_TOOL_NAMES
+            if n not in exclude and not _which_tool(n)]
+
+
+# Check -> the provisioned tool(s) only that check needs, by
+# provisioner name (binary plan / pip plan). patterns and
+# repo-checks need no external tool; every other canonical
+# check MUST appear in both maps below (a parity test
+# asserts the maps' tool unions cover the whole
+# provisioner plan and GATE_TOOL_NAMES — a check missing
+# here would drag its tools into repos that disabled it).
+# A repo that disabled a check (git config
+# repokit.disabled-checks — the store
+# `repo-kit checks --off` writes; repo-kit.toml declares
+# repo checks, it does not disable gate tiers) must not be
+# provisioned tools only the disabled check would run:
+# setup-in-repo and install-tools exclude them and report
+# the excluded names (owner synthesis 2026-12-13).
+CHECK_PROVISION_TOOLS = {
+    "gitleaks": ["gitleaks"],
+    "hygiene": ["pre-commit-hooks"],
+    "shellcheck": ["shellcheck"],
+    "osv-scanner": ["osv-scanner"],
+    "duplication": ["jscpd"],
+    "complexity": ["lizard"],
+    "sast": ["opengrep"],
+    "hadolint": ["hadolint"],
+    "typos": ["typos"],
+    "clang-format": ["clang-format", "gersemi",
+                     "clang-tidy"],
+}
+# The same map in GATE_TOOL_NAMES (entry-point) terms, for
+# missing-tool detection: hygiene's seven entry points are
+# one pip package above, seven names here.
+CHECK_GATE_TOOLS = {
+    "gitleaks": ["gitleaks"],
+    "hygiene": ["check-merge-conflict", "detect-private-key",
+                "check-json", "check-yaml", "check-toml",
+                "trailing-whitespace-fixer",
+                "end-of-file-fixer"],
+    "shellcheck": ["shellcheck"],
+    "osv-scanner": ["osv-scanner"],
+    "duplication": ["jscpd"],
+    "complexity": ["lizard"],
+    "sast": ["opengrep"],
+    "hadolint": ["hadolint"],
+    "typos": ["typos"],
+    "clang-format": ["clang-format", "gersemi",
+                     "clang-tidy"],
+}
+
+
+def _disabled_tool_exclusions(repo):
+    """(disabled_checks, provision_names, gate_names) for
+    REPO: the tools only its disabled checks need. Empty
+    sets when the repo disables nothing, is not a git repo,
+    or is None. A tool another enabled check also needs is
+    never excluded — today no tool is shared, but the
+    subtraction keeps that true by construction."""
+    if not repo:
+        return [], set(), set()
+    disabled = _disabled_checks(repo)
+    if not disabled:
+        return [], set(), set()
+    provision, gate = set(), set()
+    for check in disabled:
+        provision.update(CHECK_PROVISION_TOOLS.get(check, []))
+        gate.update(CHECK_GATE_TOOLS.get(check, []))
+    for check, tools in CHECK_PROVISION_TOOLS.items():
+        if check not in disabled:
+            provision.difference_update(tools)
+    for check, tools in CHECK_GATE_TOOLS.items():
+        if check not in disabled:
+            gate.difference_update(tools)
+    return disabled, provision, gate
 
 
 def _install_shim(tooling, dest=None):
@@ -171,6 +254,9 @@ _PIP_ENTRY_POINTS = {
                          "trailing-whitespace-fixer",
                          "end-of-file-fixer"],
     "lizard": ["lizard"],
+    "clang-format": ["clang-format"],
+    "gersemi": ["gersemi"],
+    "clang-tidy": ["clang-tidy"],
 }
 
 
@@ -976,8 +1062,21 @@ def _cmd_setup_door(tooling, args):
         # partial names the remedy in the closing notes.
         # --no-tools opts out and never prompts. Detection
         # uses the PATH-first fallback lookup (v0.6.2), the
-        # same one the gate uses.
-        _missing_tools = _missing_gate_tools()
+        # same one the gate uses. Tools only this repo's
+        # DISABLED checks need are excluded from detection
+        # and provisioning alike, and reported by name: a
+        # check turned off here must not drag its tool in.
+        (_disabled_here, _excl_provision,
+         _excl_gate) = _disabled_tool_exclusions(repo)
+        if _excl_provision:
+            say("tools excluded — this repo disables "
+                + ", ".join(_disabled_here)
+                + " (repokit.disabled-checks), so setup does "
+                  "not provision: "
+                + ", ".join(sorted(_excl_provision))
+                + " (`repo-kit install-tools --all-tools` "
+                  "installs them anyway)")
+        _missing_tools = _missing_gate_tools(_excl_gate)
         if _missing_tools and not args.no_tools:
             _provision = None
             if interactive:
@@ -994,7 +1093,11 @@ def _cmd_setup_door(tooling, args):
                               "step.")
                     say(note)
                     notes.append(note)
-            elif len(_missing_tools) == len(GATE_TOOL_NAMES):
+            elif len(_missing_tools) == len(GATE_TOOL_NAMES) \
+                    - len(_excl_gate):
+                # Every tool this repo actually needs is
+                # missing (excluded disabled-check tools do
+                # not count against "every").
                 _provision = True
             if _provision:
                 if interactive:
@@ -1007,12 +1110,20 @@ def _cmd_setup_door(tooling, args):
                           "`repo-kit install-tools`:")
                 trc = cmd_install_tools(
                     tooling, argparse.Namespace(
-                        dry_run=False, in_setup=True))
+                        dry_run=False, in_setup=True,
+                        repo=repo, all_tools=False))
                 if trc != 0:
                     # Recheck reality (v0.6.2): the summary
                     # names only tools STILL missing, never
-                    # the pre-install list.
-                    still = _missing_gate_tools()
+                    # the pre-install list. Advisory-tier
+                    # tools are excluded: their absence is a
+                    # named skip in the gate, not a failure
+                    # (install-tools already reported them
+                    # as best-effort).
+                    still = [n for n in
+                             _missing_gate_tools(_excl_gate)
+                             if n not in
+                             ADVISORY_GATE_TOOLS]
                     what = ("gate tool provisioning did not "
                             "complete"
                             + (f" — still missing: "
@@ -1753,6 +1864,12 @@ ENV_TOOLS = [
      "Dockerfile linting"),
     ("typos", ["typos", "--version"],
      "spell checking (changed text + filenames)"),
+    ("clang-format", ["clang-format", "--version"],
+     "C/C++ formatting (blocking)"),
+    ("gersemi", ["gersemi", "--version"],
+     "CMake formatting (advisory)"),
+    ("clang-tidy", ["clang-tidy", "--version"],
+     "C/C++ linting (advisory, database-gated)"),
     ("zizmor", ["zizmor", "--version"], "Actions workflow security lint"),
     ("actionlint", ["actionlint", "--version"], "Actions workflow lint"),
     ("check-merge-conflict", ["check-merge-conflict", "--help"],
@@ -1836,7 +1953,7 @@ def cmd_env(tooling, args):
 # gate's pinned external binaries from tools/dependencies.txt
 # (the manifest is the single source of truth for versions and
 # for the LINUX sha256 pins), verifies each download's sha256
-# BEFORE installing it, and pip-installs the two pip tools.
+# BEFORE installing it, and pip-installs the pip tools.
 # The Linux asset names/layouts mirror .github/workflows/
 # self-gate.yml's install steps exactly (that file is the
 # ground truth CI uses). The manifest carries only Linux
@@ -1983,7 +2100,8 @@ _DARWIN_PINS = {
     },
 }
 
-_PIP_TOOLS = ["pre-commit-hooks", "lizard"]
+_PIP_TOOLS = ["pre-commit-hooks", "lizard", "clang-format",
+              "gersemi", "clang-tidy"]
 
 
 def _canonical_arch():
@@ -2169,12 +2287,38 @@ def cmd_install_tools(tooling, args):
     against its pin BEFORE anything is installed from it; a
     mismatch refuses that tool (named, with the word sha256),
     the rest still install, and the command exits 1 if
-    anything failed."""
+    anything failed — except the advisory-tier tools
+    (ADVISORY_GATE_TOOLS), which are best-effort: a failed
+    install is named in the summary but never fails the
+    command, because their tiers skip by name in the gate."""
     try:
         binary_plan, pip_plan = _tool_plan(tooling)
     except ValueError as exc:
         say(f"install-tools: {exc}")
         return 1
+    # Disabled-check exclusion: when run in (or pointed at)
+    # a repo that disabled checks, tools only those checks
+    # need are not provisioned, and are reported by name.
+    # --all-tools is the one-step override (provisioning for
+    # other repos from here); setup passes its repo through.
+    excluded = []
+    if not getattr(args, "all_tools", False):
+        repo = os.path.abspath(
+            getattr(args, "repo", None) or ".")
+        disabled, excl_provision, _ = \
+            _disabled_tool_exclusions(repo)
+        if excl_provision:
+            excluded = sorted(excl_provision)
+            binary_plan = [p for p in binary_plan
+                           if p[0] not in excl_provision]
+            pip_plan = [p for p in pip_plan
+                        if p[0] not in excl_provision]
+            say("install-tools: excluded — "
+                + ", ".join(excluded)
+                + " (only needed by check(s) disabled in "
+                + f"{repo}: " + ", ".join(disabled)
+                + "; `repo-kit install-tools --all-tools` "
+                  "installs them anyway)")
     dest = _tools_dir()
     if args.dry_run:
         print("repo-kit install-tools — DRY RUN: the plan "
@@ -2194,9 +2338,21 @@ def cmd_install_tools(tooling, args):
         print(f"  repo-kit shim — symlink "
               f"{os.path.join(dest, 'repo-kit')} -> "
               f"{os.path.join(os.path.abspath(tooling), 'install', 'repo-kit')}")
+        if excluded:
+            print("  excluded (disabled-check tools, not "
+                  "provisioned): " + ", ".join(excluded))
+        advisory = [n for n, _v in pip_plan
+                    if n in ADVISORY_GATE_TOOLS]
+        if advisory:
+            print("  note: " + ", ".join(advisory)
+                  + " power advisory tiers only and are "
+                    "best-effort — a failed install is "
+                    "reported but does not fail this "
+                    "command; those tiers skip by name")
         return 0
     os.makedirs(dest, exist_ok=True)
     installed, skipped, failed = [], [], []
+    advisory_failed = []
     for name, version, url, sha, inner in binary_plan:
         if _probe_reports_version(name, version):
             print(f"  skip {name} {version} — already on PATH "
@@ -2249,7 +2405,10 @@ def cmd_install_tools(tooling, args):
             say(f"FAILED {name}: pip install of "
                 f"{name}=={version} failed (exit "
                 f"{proc.returncode})")
-            failed.append(name)
+            if name in ADVISORY_GATE_TOOLS:
+                advisory_failed.append(name)
+            else:
+                failed.append(name)
             continue
         print(f"  installed {name} {version} (pip --user)")
         # pip put the entry points in the user-scripts
@@ -2262,7 +2421,10 @@ def cmd_install_tools(tooling, args):
             if not link_ok:
                 link_failed = True
         if link_failed:
-            failed.append(name)
+            if name in ADVISORY_GATE_TOOLS:
+                advisory_failed.append(name)
+            else:
+                failed.append(name)
         else:
             installed.append(name)
     shim_ok, shim_msg = _install_shim(tooling, dest)
@@ -2273,8 +2435,15 @@ def cmd_install_tools(tooling, args):
     print(f"  installed: {', '.join(installed) if installed else 'none'}")
     print(f"  skipped (already current): "
           f"{', '.join(skipped) if skipped else 'none'}")
+    if excluded:
+        print("  excluded (disabled-check tools, not "
+              "provisioned): " + ", ".join(excluded))
     if failed:
         print(f"  FAILED: {', '.join(failed)}")
+    if advisory_failed:
+        print("  FAILED (advisory, best-effort — the gate "
+              "runs without them and those tiers skip by "
+              "name): " + ", ".join(advisory_failed))
     print(f"  destination: {dest}")
     # Setup prints the export line itself, on every path;
     # standalone install-tools prints it here.
@@ -2289,6 +2458,15 @@ def _args_install_tools(sp, dt):
                     help="print the plan — every tool with its "
                          "pinned version and download URL — and "
                          "download and install nothing")
+    sp.add_argument("--repo", default=".",
+                    help="the repo whose disabled checks "
+                         "(repokit.disabled-checks) exclude "
+                         "their tools from provisioning "
+                         "(default: the current directory)")
+    sp.add_argument("--all-tools", action="store_true",
+                    help="provision every tool even when this "
+                         "repo disables the checks that need "
+                         "them")
 
 
 def _surface_dashboard(tooling, repo, target):
@@ -3158,6 +3336,86 @@ def _seed_coderabbit(tooling, repo):
             "CODERABBIT-SETUP.md instead.")
 
 
+def _ui_markers(repo):
+    """UI evidence in REPO's working tree, for the user-flow
+    map seeding decision (R8): Qt .ui/.qml, React/HTML
+    sources (.tsx/.jsx, index.html), a package.json naming a
+    UI framework, a CMakeLists naming Qt. Returns up to
+    three marker paths (repo-relative); empty = no UI
+    detected, and init seeds no map — a CLI/library repo
+    must not be handed journey homework. Bounded walk:
+    vendored/build trees are skipped and the scan caps out,
+    because init must stay fast on a big checkout."""
+    markers = []
+    skip_dirs = {".git", "node_modules", "build", "dist",
+                 "target", ".venv", "__pycache__"}
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(repo):
+        dirnames[:] = [d for d in dirnames
+                       if d not in skip_dirs]
+        for name in filenames:
+            seen += 1
+            if seen > 5000:
+                return markers
+            rel = os.path.relpath(
+                os.path.join(dirpath, name), repo)
+            low = name.lower()
+            if low.endswith((".ui", ".qml", ".tsx", ".jsx")) \
+                    or low == "index.html":
+                markers.append(rel)
+            elif low in ("package.json", "cmakelists.txt"):
+                try:
+                    with open(os.path.join(dirpath, name),
+                              encoding="utf-8",
+                              errors="replace") as fh:
+                        body = fh.read(65536).lower()
+                except OSError:
+                    continue
+                needles = ("react", "vue", "svelte",
+                           "angular") \
+                    if low == "package.json" else ("qt",)
+                if any(n in body for n in needles):
+                    markers.append(rel)
+            if len(markers) >= 3:
+                return markers
+    return markers
+
+
+def _seed_user_flow_map(tooling, repo):
+    """Seed the R8 user-flow map template — only for a
+    UI-detected project with no map yet, into
+    dev-resources/ (the internal-tool home, beside the
+    codebase map; the template itself tells an end-user
+    product to move it to docs/). An existing map at either
+    home is project content and is never touched."""
+    for rel in ("docs/user-flow-map.md",
+                "dev-resources/user-flow-map.md"):
+        if os.path.exists(os.path.join(repo, rel)):
+            say(f"skip user-flow map (exists at {rel} — "
+                "project content is never overwritten)")
+            return
+    markers = _ui_markers(repo)
+    if not markers:
+        say("user-flow map: not seeded — no UI markers "
+            "detected (Qt .ui/.qml, React/HTML sources); "
+            "the standard's template is templates/"
+            "user-flow-map.md in the tooling checkout if "
+            "this project grows a UI")
+        return
+    copy_if_absent(
+        os.path.join(tooling, "templates",
+                     "user-flow-map.md"),
+        os.path.join(repo, "dev-resources",
+                     "user-flow-map.md"),
+        "dev-resources/user-flow-map.md")
+    say("user-flow map: seeded the standard's template "
+        "(UI markers: " + ", ".join(markers) + ") — fill in "
+        "the real journey; move it to docs/user-flow-map.md "
+        "if this is an end-user product. The gate report "
+        "reports its freshness as advisory only and never "
+        "blocks a push on it")
+
+
 def cmd_init(tooling, repo, remote=None, coderabbit=False,
              in_setup=False):
     # Item P: make the repo first (when there isn't one) and
@@ -3192,6 +3450,9 @@ def cmd_init(tooling, repo, remote=None, coderabbit=False,
             os.path.join(tooling, "templates", "workflows", name),
             os.path.join(repo, ".github", "workflows", name),
             f".github/workflows/{name}")
+    # User-flow map (R8): seeded only for UI-detected
+    # projects — see _seed_user_flow_map.
+    _seed_user_flow_map(tooling, repo)
     # CODEOWNERS (v0.4.8, pass 6 major 5): variant B's ruleset
     # requires Code Owner review, which is INERT without a
     # CODEOWNERS file — and up to v0.4.7 nothing seeded one and
@@ -3360,10 +3621,12 @@ CHECK_NAMES = {
     "sast": "90-sast.sh",
     "hadolint": "91-hadolint.sh",
     "typos": "92-typos.sh",
+    "clang-format": "93-clang-format.sh",
 }
 CANONICAL_CHECKS = ["patterns", "gitleaks", "hygiene", "shellcheck",
                     "repo-checks", "osv-scanner", "duplication",
-                    "complexity", "sast", "hadolint", "typos"]
+                    "complexity", "sast", "hadolint", "typos",
+                    "clang-format"]
 
 
 def _canon_check(name):
@@ -3400,7 +3663,7 @@ def _disabled_checks(repo):
 # one to blocking is out of scope.
 BLOCKING_CHECKS = ["patterns", "gitleaks", "hygiene",
                    "shellcheck", "repo-checks", "osv-scanner",
-                   "hadolint", "typos"]
+                   "hadolint", "typos", "clang-format"]
 REPORT_FIRST_CHECKS = ["duplication", "complexity", "sast"]
 # The secrets checks: downgrading one earns the caution line
 # at the moment of choice in cmd_checks.
@@ -4263,7 +4526,8 @@ def _args_checks(sp, dt):
     sp.add_argument("--off", action="append", default=[],
                     help="disable a check for this repo (patterns, "
                          "gitleaks, hygiene, shellcheck, repo-checks, "
-                         "osv-scanner, duplication, complexity, sast, hadolint, typos)")
+                         "osv-scanner, duplication, complexity, sast, hadolint, typos, "
+                         "clang-format)")
     sp.add_argument("--on", action="append", default=[],
                     help="re-enable a check for this repo")
     sp.add_argument("--advisory", action="append", default=[],
@@ -4524,7 +4788,7 @@ REGISTRY = [
                 "$REPOKIT_TOOLS_DIR",
      "state": "the installed tool binaries in the destination "
               "directory ($REPOKIT_TOOLS_DIR, default "
-              "~/.local/bin) and the two pip tools in the "
+              "~/.local/bin) and the pip tools in the "
               "user site-packages; versions and hashes are "
               "pinned in tools/dependencies.txt",
      "add_args": _args_install_tools,

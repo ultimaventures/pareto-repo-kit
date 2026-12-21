@@ -221,7 +221,9 @@ def main():
         # the pinned version — but self-gate's inline
         # `pip install "name==X.Y.Z"` copies (both jobs carry
         # them) must agree with the manifest's version.
-        for name in ("pre-commit-hooks", "lizard"):
+        for name in ("pre-commit-hooks", "lizard",
+                     "clang-format", "gersemi",
+                     "clang-tidy"):
             if name not in man:
                 check(f"{name} manifest row", "<missing>",
                       "<present>")
@@ -232,6 +234,19 @@ def main():
                 + r'==([\d.]+)"', self_gate)))
             check(f"{name} version (self-gate.yml vs "
                   "manifest)", found, [version_want])
+
+    # The clang-format wrapper carries its own copy of
+    # the pin (it decides the missing-binary gap in shell,
+    # before the driver runs) — verified like the workflow
+    # copies, against the manifest.
+    if "clang-format" in man:
+        one("tools/checks/93-clang-format.sh",
+            r'PIN="([\d.]+)"',
+            "clang-format version (93-clang-format.sh vs "
+            "manifest)", man["clang-format"][0])
+    else:
+        check("clang-format manifest row", "<missing>",
+              "<present>")
 
     # The empty-tree id: gate_common is the home; the shell
     # dispatcher's copy (it cannot import the module) must agree.

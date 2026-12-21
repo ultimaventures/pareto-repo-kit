@@ -59,7 +59,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ultimaventures/pareto-repo-kit
-          ref: v0.6.3
+          ref: v0.7.0
           path: .repo-tooling
           persist-credentials: false
       - name: Refresh the codebase map
@@ -169,6 +169,15 @@ jobs:
         # closure across every platform/Python combination
         # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "lizard==1.26.1"
+      - name: Install clang-format (pinned)
+        # Version-pinned only, as for lizard above; the exact
+        # version is load-bearing (output drifts by version).
+        run: pip install --quiet "clang-format==23.1.8"
+      - name: Install gersemi (pinned)
+        run: pip install --quiet "gersemi==0.30.0"
+      - name: Install clang-tidy (pinned)
+        # Same LLVM major as clang-format, on purpose.
+        run: pip install --quiet "clang-tidy==23.1.7"
       - name: Pins agree
         run: python3 tools/check_pins.py
       - name: Run this checkout's checks over the PR range
@@ -262,5 +271,14 @@ jobs:
         # closure across every platform/Python combination
         # (see tools/dependencies.txt, kind=pip).
         run: pip install --quiet "lizard==1.26.1"
+      - name: Install clang-format (pinned)
+        # Version-pinned only, as for lizard above; the exact
+        # version is load-bearing (output drifts by version).
+        run: pip install --quiet "clang-format==23.1.8"
+      - name: Install gersemi (pinned)
+        run: pip install --quiet "gersemi==0.30.0"
+      - name: Install clang-tidy (pinned)
+        # Same LLVM major as clang-format, on purpose.
+        run: pip install --quiet "clang-tidy==23.1.7"
       - name: Run the in-repo suite
         run: bash tests/run_tests.sh

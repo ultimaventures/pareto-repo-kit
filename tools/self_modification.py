@@ -13,7 +13,9 @@ modify the gate that judges the change itself:
   repo-kit.toml          (gate configuration)
   the check tiers' own root config files -- osv-scanner.toml,
   .hadolint.yaml, .hadolint.yml, _typos.toml, typos.toml,
-  .typos.toml, .jscpd.json, .coderabbit.yaml, pyproject.toml
+  .typos.toml, .jscpd.json, .coderabbit.yaml, pyproject.toml,
+  .clang-format, _clang-format, .clang-tidy, .gersemirc,
+  .cmake-format.yaml, .cmake-format.yml
                          (check configuration)
   hooks/**               (gate hook)
   tools/**               (gate tool)
@@ -41,12 +43,12 @@ modifies the judging surface exactly as editing it does,
 and a range that deletes a marker file still counts as a
 tooling-repo range (the base tree carried the markers).
 
-This is NOT a twelfth canonical check. The pre-push
+This is NOT a thirteenth canonical check. The pre-push
 dispatcher runs the classification for every push, prints the
 escalation lines, and threads the result into the ns-24
 report's attention section and the ns-25 stamp's own fields
 (self_modification / self_modification_paths) alongside the
-eleven canonical check records. PERSONAL mode: the push
+twelve canonical check records. PERSONAL mode: the push
 proceeds (the owner is the human reviewer). AGENT mode: the
 dispatcher blocks the push, and a one-push override allowance
 does NOT bypass the block.
@@ -76,7 +78,9 @@ from gate_common import GitFailure, git, range_commits  # noqa: E402
 CHECK_CONFIG_NAMES = frozenset({
     "osv-scanner.toml", ".hadolint.yaml", ".hadolint.yml",
     "_typos.toml", "typos.toml", ".typos.toml", ".jscpd.json",
-    ".coderabbit.yaml", "pyproject.toml",
+    ".coderabbit.yaml", "pyproject.toml", ".clang-format",
+    "_clang-format", ".clang-tidy", ".gersemirc",
+    ".cmake-format.yaml", ".cmake-format.yml",
 })
 
 # The universal prefix: gate surface in every gated repo.
