@@ -319,8 +319,12 @@ def _cell_text(cell):
             while j < len(cell) and cell[j] == "`":
                 j += 1
             spans = runs.get(j - i, ())
-            at = bisect.bisect_left(
-                spans, j, key=lambda span: span[0])
+            # Tuple search key, not bisect's key=
+            # argument (Python 3.10+; stock macOS
+            # ships 3.9): (j,) sorts before any span
+            # starting at j, so this lands on the
+            # first span starting at or after j.
+            at = bisect.bisect_left(spans, (j,))
             close = spans[at][1] if at < len(spans) \
                 else None
             if close is None:

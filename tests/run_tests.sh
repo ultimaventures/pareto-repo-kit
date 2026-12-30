@@ -8424,6 +8424,36 @@ assert not cf._declares_inherit_dir(
     "CommentPragmas: |\n"
     "  BasedOnStyle: InheritParentConfig=/x\n"
     "BasedOnStyle: LLVM\n")
+# Round 8: a block-scalar BasedOnStyle value declares
+# like the plain spelling (folded/literal, directory
+# form included), a BOM before the key hides nothing,
+# and a mention inside another key's block scalar is
+# still data. The colon-on-next-line scan stays linear
+# over a long indentation run.
+for _block in (">-", "|-", ">", "|"):
+    assert cf._declares_inherit(
+        "BasedOnStyle: " + _block + "\n"
+        "  InheritParentConfig\n"), _block
+assert cf._declares_inherit_dir(
+    "BasedOnStyle: >-\n"
+    "  InheritParentConfig=/x\n")
+assert cf._declares_inherit(
+    "\ufeffBasedOnStyle: InheritParentConfig\n")
+assert cf._declares_inherit_dir(
+    "\ufeffBasedOnStyle: >-\n"
+    "  InheritParentConfig=/x\n")
+assert not cf._declares_inherit(
+    "CommentPragmas: >-\n"
+    "  BasedOnStyle: InheritParentConfig\n"
+    "BasedOnStyle: LLVM\n")
+assert not cf._declares_inherit(
+    "BasedOnStyle: >-\n"
+    "  InheritParentConfig\n  extra\n")
+t0 = time.monotonic()
+assert not cf._declares_inherit(
+    "BasedOnStyle\n" + " " * 32000 + "LLVM\n")
+assert time.monotonic() - t0 < 2, \
+    "next-line colon scan backtracks"
 # Round 4: the source excerpt echoed after a violation
 # header is not an analyzer error, even when the line
 # itself contains ": error:"; genuine config/engine
@@ -8897,6 +8927,17 @@ cells = u._split_row(
     r"| a | entry | `C:\\tmp` | C:\\tmp | - | - |")
 assert cells[2] == r"`C:\\tmp`", cells
 assert cells[3] == r"C:\tmp", cells
+# Round 8: the code-span lookup uses a tuple search
+# key, not bisect's key= argument (Python 3.10+;
+# stock macOS ships 3.9, where a backticked cell
+# raised TypeError and aborted the map checks).
+import inspect
+assert "key=lambda" not in \
+    inspect.getsource(u._cell_text)
+cells = u._split_row(
+    "| a | entry | Start | `src/a.cpp :: showWelcome`"
+    " | b | - |")
+assert cells[3] == "`src/a.cpp :: showWelcome`", cells
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?

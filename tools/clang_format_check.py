@@ -485,7 +485,7 @@ _INHERIT_PREFIX = (
     r"(?:[-?][ \t]+)?|[{,][ \t]*)"
     r"(?:[&!]\S+(?:[ \t]+|\n[ \t]*))?"
     r"['\"]?BasedOnStyle['\"]?"
-    r"(?:[ \t]*\n[ \t]*)?[ \t]*:"
+    r"[ \t]*(?:\n[ \t]*)?:"
     r"(?:[ \t]*\n)*[ \t]*"
     r"(?:[&!]\S+\s+)?")
 _INHERIT_RX = re.compile(
@@ -645,7 +645,14 @@ def _active_yaml(text):
     an anchor/tag or document marker), and an unclosed
     quote is plain text. Structure (colons, commas,
     flow brackets, markers, anchors/tags) rides verbatim
-    so _INHERIT_RX sees every declaration spelling."""
+    so _INHERIT_RX sees every declaration spelling. A
+    leading UTF-8 BOM is dropped (YAML allows it, and it
+    would otherwise mask the first key). A block scalar
+    that is BasedOnStyle's own value is collected and
+    re-emitted only when its whole content is the
+    inherit token; every other block stays masked."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
     out, i, n = [], 0, len(text)
     flow = 0
     node = True        # a node may start at the cursor
@@ -660,6 +667,30 @@ def _active_yaml(text):
     pending = None     # candidate for a later-line value
     plain_parent = None
     block_parent = None
+    based_key = False  # last key seen was BasedOnStyle
+    block_lines = None  # collected BasedOnStyle block
+
+    def flush_block():
+        # Emit a collected BasedOnStyle block value:
+        # verbatim only when the whole content is the
+        # inherit token (bare or directory form),
+        # masked otherwise, so a multi-line value that
+        # merely starts with the token stays data.
+        nonlocal block_lines
+        if block_lines is None:
+            return
+        lines = [ln.strip() for ln in block_lines
+                 if ln.strip()]
+        if len(lines) == 1 and (
+                lines[0] == "InheritParentConfig"
+                or lines[0].startswith(
+                    "InheritParentConfig=")):
+            out.append(lines[0] + "\n")
+        else:
+            for ln in block_lines:
+                out.append(_mask_span(ln) + "\n")
+        block_lines = None
+
     while i < n:
         if at_line_start:
             j = i
@@ -672,7 +703,10 @@ def _active_yaml(text):
             first = text[j] if j < eol else ""
             if flow == 0 and block_parent is not None \
                     and first and indent > block_parent:
-                out.append(_mask_span(text[i:eol]))
+                if block_lines is not None:
+                    block_lines.append(text[j:eol])
+                else:
+                    out.append(_mask_span(text[i:eol]))
                 i = eol
                 if i < n:
                     out.append("\n")
@@ -695,6 +729,7 @@ def _active_yaml(text):
             if flow == 0:
                 if block_parent is not None \
                         and indent <= block_parent:
+                    flush_block()
                     block_parent = None
                 if plain_parent is not None \
                         and indent > plain_parent:
@@ -752,12 +787,15 @@ def _active_yaml(text):
                 i += 1
                 node = False
                 marker_ok = False
+                based_key = False
                 if flow == 0:
                     plain_parent = candidate
                 continue
             body = text[i + 1:end]
             decoded = _decoded_double_quoted(body) \
                 if ch == '"' else body.replace("''", "'")
+            based_key = colon_ok \
+                and decoded == "BasedOnStyle"
             if colon_ok and decoded == "BasedOnStyle":
                 out.append("'BasedOnStyle'")
             elif not colon_ok and (
@@ -781,7 +819,17 @@ def _active_yaml(text):
         if node and flow == 0 and ch in "|>":
             m = _BLOCK_HEADER_RX.match(text, i)
             if m:
-                out.append(text[i:m.end()])
+                if based_key and not colon_ok:
+                    # BasedOnStyle's own block value:
+                    # blank the header (it would sit
+                    # between colon and value) and
+                    # collect the content for
+                    # flush_block to judge whole.
+                    block_lines = []
+                    out.append(" " * (m.end() - i))
+                else:
+                    out.append(text[i:m.end()])
+                based_key = False
                 i = m.end()
                 if i < n and text[i] == "#":
                     while i < n and text[i] != "\n":
@@ -805,6 +853,7 @@ def _active_yaml(text):
                 i + 3 >= n or text[i + 3] in " \t\r\n"):
             out.append(text[i:i + 3])
             i += 3
+            based_key = False
             node = True
             colon_ok = True
             candidate = line_indent
@@ -813,6 +862,7 @@ def _active_yaml(text):
                 i + 1 >= n or text[i + 1] in " \t\r\n"):
             out.append(ch)
             i += 1
+            based_key = False
             node = True
             colon_ok = True
             candidate = col
@@ -821,6 +871,7 @@ def _active_yaml(text):
             if flow == 0 and colon_ok:
                 key_col = col
             flow += 1
+            based_key = False
             out.append(ch)
             i += 1
             node = True
@@ -869,6 +920,8 @@ def _active_yaml(text):
             end = _plain_end(text, i, flow, colon_ok)
             scalar = text[i:end]
             stripped = scalar.strip()
+            based_key = colon_ok \
+                and stripped == "BasedOnStyle"
             if (colon_ok and stripped == "BasedOnStyle") \
                     or (not colon_ok and (
                         stripped == "InheritParentConfig"
@@ -885,6 +938,7 @@ def _active_yaml(text):
             continue
         out.append(ch)
         i += 1
+    flush_block()
     return "".join(out)
 
 
@@ -919,7 +973,7 @@ def _inherit_escape(repo, tree, modes, cfg):
         data, _problem = _blob_data(repo, tree, modes, cur)
         if data is None:
             return None
-        text = data.decode("utf-8", "replace")
+        text = data.decode("utf-8-sig", "replace")
         if _declares_inherit_dir(text):
             return cur, True
         if not _declares_inherit(text):
