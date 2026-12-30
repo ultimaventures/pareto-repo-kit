@@ -38,6 +38,7 @@ fake report lines.
 """
 
 import argparse
+import bisect
 import os
 import re
 import sys
@@ -281,50 +282,92 @@ def _gap_owned(text):
                 or _GAP_WONTFIX_RX.search(text))
 
 
-def _split_row(line):
-    """Markdown table cells: split on UNESCAPED pipes only,
-    so a label carrying an escaped pipe stays one cell and the columns
-    after it do not shift. Escaped pipes unescape everywhere (the
-    table split runs before inline parsing); escaped backslashes
-    unescape only OUTSIDE a backtick code span, where Markdown
-    processes no escapes, so a code-spanned anchor keeps its
-    literal backslashes. Other backslashes ride verbatim."""
-    cells, cur, i, ticks = [], [], 0, 0
-    while i < len(line):
-        ch = line[i]
+def _cell_text(cell):
+    """One raw table cell with Markdown inline escapes
+    resolved: escaped backticks/backslashes unescape
+    outside a code span,
+    where Markdown processes no escapes, so a
+    code-spanned anchor keeps its literal backslashes.
+    A code span is a backtick run with a matching run
+    later in THIS cell; an escaped or unmatched
+    backtick is literal text and opens nothing, so
+    inline state never leaks into the next cell. Other
+    backslashes ride verbatim. Run positions are indexed
+    by length first, so closing searches stay linear
+    however many unmatched runs a cell carries."""
+    runs = {}
+    i = 0
+    while i < len(cell):
+        if cell[i] == "`":
+            j = i
+            while j < len(cell) and cell[j] == "`":
+                j += 1
+            runs.setdefault(j - i, []).append((i, j))
+            i = j
+        else:
+            i += 1
+    out, i = [], 0
+    while i < len(cell):
+        ch = cell[i]
+        if ch == "\\" and i + 1 < len(cell) \
+                and cell[i + 1] in "`\\":
+            out.append(cell[i + 1])
+            i += 2
+            continue
         if ch == "`":
             j = i
-            while j < len(line) and line[j] == "`":
+            while j < len(cell) and cell[j] == "`":
                 j += 1
-            cur.append(line[i:j])
-            if not ticks:
-                ticks = j - i
-            elif j - i == ticks:
-                ticks = 0
-            i = j
-        elif ch == "\\" and i + 1 < len(line) \
+            spans = runs.get(j - i, ())
+            at = bisect.bisect_left(
+                spans, j, key=lambda span: span[0])
+            close = spans[at][1] if at < len(spans) \
+                else None
+            if close is None:
+                out.append(cell[i:j])  # unmatched: literal
+                i = j
+            else:
+                out.append(cell[i:close])  # span, verbatim
+                i = close
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_row(line):
+    """Markdown table cells: split on UNESCAPED pipes
+    only, so a label carrying an escaped pipe stays one
+    cell and the columns after it do not shift. Escaped
+    pipes unescape everywhere (the table split runs
+    before inline parsing, code spans included); the
+    rest of each cell resolves per _cell_text."""
+    # Placeholder for an escaped pipe while cells are
+    # split and inline-processed; a NUL cannot appear
+    # in a committed map (Markdown replaces it).
+    cells, cur, i = [], [], 0
+    while i < len(line):
+        if line[i] == "\\" and i + 1 < len(line) \
                 and line[i + 1] == "|":
-            cur.append("|")
+            cur.append("\x00")
             i += 2
-        elif ch == "\\" and not ticks \
-                and i + 1 < len(line) \
-                and line[i + 1] == "\\":
-            cur.append("\\")
-            i += 2
-        elif ch == "|":
+        elif line[i] == "|":
             cells.append("".join(cur))
             cur = []
             i += 1
         else:
-            cur.append(ch)
+            cur.append(line[i])
             i += 1
     cells.append("".join(cur))
-    if line.startswith("|") and cells and not cells[0].strip():
+    if line.startswith("|") and cells \
+            and not cells[0].strip():
         cells = cells[1:]
-    if line.endswith("|") and not line.endswith("\\|") \
+    if line.endswith("|") \
+            and not line.endswith("\\|") \
             and cells and not cells[-1].strip():
         cells = cells[:-1]
-    return [c.strip() for c in cells]
+    return [_cell_text(c).replace("\x00", "|").strip()
+            for c in cells]
 
 
 def _node_rows(text):

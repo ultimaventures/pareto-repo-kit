@@ -8394,6 +8394,36 @@ assert cf._declares_inherit(
     "'BasedOnStyle': 'InheritParentConfig'\n")
 assert cf._declares_inherit_dir(
     '"BasedOnStyle": "InheritParentConfig=/x"\n')
+# Round 7: a quote inside a plain scalar is plain text,
+# wherever it sits (after a space, comma, or hyphen, or
+# as an apostrophe): it opens no quoted scalar, so it
+# cannot mask the directory-form declaration after it.
+# Personal and agent modes share this scan
+# (_inherit_escape routes both through _declares_*).
+for _plain_quote in (
+        'CommentPragmas: prefix "literal\n',
+        'CommentPragmas: a, "literal\n',
+        'CommentPragmas: a - "literal\n',
+        "CommentPragmas: rock 'n roll\n"):
+    assert cf._declares_inherit_dir(
+        _plain_quote
+        + "BasedOnStyle: InheritParentConfig=/x\n"), \
+        _plain_quote
+# The quoted spellings the mask must keep seeing, and
+# the mentions it must keep ignoring, in flow form too.
+assert cf._declares_inherit(
+    "BasedOnStyle: 'InheritParentConfig'\n")
+assert cf._declares_inherit_dir(
+    '{BasedOnStyle: "InheritParentConfig=/x"}\n')
+assert not cf._declares_inherit_dir(
+    'CommentPragmas: ", BasedOnStyle:'
+    ' InheritParentConfig=/x"\n')
+assert cf._declares_inherit(
+    "BasedOnStyle:\n  InheritParentConfig\n")
+assert not cf._declares_inherit_dir(
+    "CommentPragmas: |\n"
+    "  BasedOnStyle: InheritParentConfig=/x\n"
+    "BasedOnStyle: LLVM\n")
 # Round 4: the source excerpt echoed after a violation
 # header is not an analyzer error, even when the line
 # itself contains ": error:"; genuine config/engine
@@ -8851,6 +8881,22 @@ assert cells[2] == "`Save | Close`", cells
 cells = u._split_row(
     r"| a | entry | C:\\tmp | x | b | - |")
 assert cells[2] == r"C:\tmp", cells
+# Round 7: an escaped or unmatched backtick in one cell
+# opens no code span, so it cannot leak span state
+# into the next cell and suppress its backslash
+# unescaping; a matched span still keeps its literal
+# backslashes.
+for _label in (r"Press \` to continue",
+               "Press ` to continue"):
+    cells = u._split_row(
+        "| a | error | " + _label
+        + r" | src/a.c :: C:\\tmp | - | - |")
+    assert cells[2] == "Press ` to continue", cells
+    assert cells[3] == r"src/a.c :: C:\tmp", cells
+cells = u._split_row(
+    r"| a | entry | `C:\\tmp` | C:\\tmp | - | - |")
+assert cells[2] == r"`C:\\tmp`", cells
+assert cells[3] == r"C:\tmp", cells
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?

@@ -476,9 +476,21 @@ def _parse_diagnostics(err):
 # the remaining newlines at every line start (quadratic
 # on a heavily commented config). A flow key split onto
 # its own line still matches the line-start alternative.
+# The prefix also admits the document marker, a sequence
+# or explicit-key marker, and an anchor/tag before the
+# key; the colon may sit on the next line (explicit key)
+# and an anchor/tag may sit between colon and value.
+_INHERIT_PREFIX = (
+    r"(?m)(?:^[ \t]*(?:---[ \t]*(?:\n[ \t]*)?)?"
+    r"(?:[-?][ \t]+)?|[{,][ \t]*)"
+    r"(?:[&!]\S+(?:[ \t]+|\n[ \t]*))?"
+    r"['\"]?BasedOnStyle['\"]?"
+    r"(?:[ \t]*\n[ \t]*)?[ \t]*:"
+    r"(?:[ \t]*\n)*[ \t]*"
+    r"(?:[&!]\S+\s+)?")
 _INHERIT_RX = re.compile(
-    r"(?m)(?:^[ \t]*|[{,][ \t]*)['\"]?BasedOnStyle['\"]?\s*:\s*"
-    r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
+    _INHERIT_PREFIX
+    + r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
 # The directory form (InheritParentConfig=<directory>,
 # accepted by clang-format 23) redirects inheritance to
 # a named directory the walk-up below never reads, so
@@ -487,95 +499,393 @@ _INHERIT_RX = re.compile(
 # committed in-repo target would need resolution
 # against the declaring config's directory).
 _INHERIT_DIR_RX = re.compile(
-    r"(?m)(?:^[ \t]*|[{,][ \t]*)['\"]?BasedOnStyle['\"]?\s*:\s*"
-    r"['\"]?InheritParentConfig=")
+    _INHERIT_PREFIX + r"['\"]?InheritParentConfig=")
 
 
-def _strip_yaml_comments(text):
-    """TEXT with YAML comments removed: a # at a line
-    start or after whitespace, outside single/double
-    quotes, comments out the rest of its line. The
-    inherit check must see active keys only — a commented
-    example ("# {BasedOnStyle: InheritParentConfig}") is
-    documentation, not a style that escapes the tree.
-    Quoted # characters ride verbatim."""
-    out, i, quote = [], 0, None
-    while i < len(text):
-        ch = text[i]
-        if quote:
-            out.append(ch)
-            if quote == '"' and ch == "\\" \
-                    and i + 1 < len(text):
-                out.append(text[i + 1])
-                i += 2
+def _quoted_end(text, i):
+    """Index of the closing quote for the quoted scalar
+    opening at I, or None when it never closes (then it
+    is not a quoted scalar at all). Double-quoted
+    backslash escapes and the single-quoted '' escape
+    ride over."""
+    quote, j = text[i], i + 1
+    while j < len(text):
+        if quote == '"' and text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == quote:
+            if quote == "'" and text[j + 1:j + 2] == "'":
+                j += 2
                 continue
-            if ch == quote:
-                if quote == "'" and text[i + 1:i + 2] == "'":
-                    out.append("'")  # YAML '' escape
-                    i += 2
-                    continue
-                quote = None
+            return j
+        j += 1
+    return None
+
+
+def _decoded_double_quoted(body):
+    """BODY with YAML double-quoted escapes decoded, for
+    comparing against the inherit key/value: an encoded
+    "\\u0042asedOnStyle" is still the key. Invalid
+    escapes decode to a placeholder that matches
+    nothing."""
+    def sub(m):
+        esc = m.group(1)
+        if esc[0] in "xuU":
+            try:
+                return chr(int(esc[1:], 16))
+            except (ValueError, OverflowError):
+                return "\ufffd"
+        return {"n": "\n", "t": "\t", "r": "\r",
+                "0": "\0", "\\": "\\", '"': '"',
+                "/": "/", " ": " "}.get(esc, "\ufffd")
+    return re.sub(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}"
+                  r"|U[0-9a-fA-F]{8}|.)", sub, body,
+                  flags=re.S)
+
+
+def _property_end(text, i):
+    """End index of an anchor (&name) or tag (!tag,
+    !!str, !<verbatim>) starting at I, or None when the
+    token is not a property (no separation after it)."""
+    m = re.match(r"[&!][^\s\[\]{},]*", text[i:])
+    if not m:
+        return None
+    j = i + m.end()
+    if j >= len(text) or text[j] in " \t\r\n,]}":
+        return j
+    return None
+
+
+_BLOCK_HEADER_RX = re.compile(
+    r"[|>](?:[+-][1-9]?|[1-9][+-]?)?[ \t]*"
+    r"(?=#|\r?\n|$)")
+
+
+def _plain_end(text, i, flow, colon_ok):
+    """End of the plain scalar starting at I on its
+    line: a comment, a flow delimiter, or (in key
+    position) the mapping colon ends it. A colon glued
+    to an exact BasedOnStyle key also ends it, so the
+    glued spelling still trips the check."""
+    j = i
+    while j < len(text) and text[j] != "\n":
+        ch = text[j]
+        if ch == "#" and j > i and text[j - 1] in " \t":
+            break
+        if flow and ch in ",]}":
+            break
+        if ch == ":" and colon_ok:
+            nxt = text[j + 1:j + 2]
+            if nxt in ("", " ", "\t", "\r", "\n", "'", '"',
+                       "[", "{") \
+                    or (flow and nxt in ",]}") \
+                    or text[i:j].strip() == "BasedOnStyle":
+                break
+        j += 1
+    return j
+
+
+
+def _line_has_key_colon(text, i, eol):
+    """True when the line starting at I is a mapping
+    entry (a key colon outside quotes), rather than a
+    scalar value on its own line after a colon, marker,
+    or anchor/tag. That decides whether a plain/quoted
+    token there is in key or value position."""
+    j = i
+    while True:
+        while j < eol and text[j] in " \t":
+            j += 1
+        if j < eol and text[j] in "&!":
+            end = _property_end(text, j)
+            if end is not None and end <= eol:
+                j = end
+                continue
+        break
+    if j >= eol:
+        return False
+    if text[j] in "[{:-?":
+        return True
+    if text[j] in "'\"":
+        end = _quoted_end(text, j)
+        if end is None:
+            return False
+        k = end + 1
+        while k < len(text) and text[k] in " \t\r\n":
+            k += 1
+        return k < len(text) and text[k] == ":"
+    while j < eol:
+        if text[j] == "#" and j > i \
+                and text[j - 1] in " \t":
+            return False
+        if text[j] == ":" and (
+                j + 1 >= eol
+                or text[j + 1] in " \t\r'\"[{"):
+            return True
+        j += 1
+    return False
+
+
+def _mask_span(span):
+    return "".join(c if c in " \t\r\n" else "x"
+                   for c in span)
+
+
+def _active_yaml(text):
+    """TEXT reduced to its YAML skeleton for the inherit
+    check: comments removed, scalar contents masked,
+    block-scalar and plain-continuation lines masked,
+    except an inherit key/value token in position. A
+    mention inside another value (quoted, plain, block,
+    or commented) is data, not a declaration, and a
+    quote inside a plain scalar opens nothing: a quoted
+    scalar only starts where a YAML node may start (line
+    start after indentation or a - / ? marker, after a
+    mapping colon, after a flow opener/separator, after
+    an anchor/tag or document marker), and an unclosed
+    quote is plain text. Structure (colons, commas,
+    flow brackets, markers, anchors/tags) rides verbatim
+    so _INHERIT_RX sees every declaration spelling."""
+    out, i, n = [], 0, len(text)
+    flow = 0
+    node = True        # a node may start at the cursor
+    colon_ok = True    # a mapping colon may follow
+    marker_ok = True   # a - / ? / --- marker may start
+    continuation = False
+    at_line_start = True
+    line_start_pos = 0
+    line_indent = 0
+    candidate = 0      # parent indent of the next node
+    key_col = 0        # column of the current key
+    pending = None     # candidate for a later-line value
+    plain_parent = None
+    block_parent = None
+    while i < n:
+        if at_line_start:
+            j = i
+            while j < n and text[j] == " ":
+                j += 1
+            indent = j - i
+            eol = text.find("\n", i)
+            if eol < 0:
+                eol = n
+            first = text[j] if j < eol else ""
+            if flow == 0 and block_parent is not None \
+                    and first and indent > block_parent:
+                out.append(_mask_span(text[i:eol]))
+                i = eol
+                if i < n:
+                    out.append("\n")
+                    i += 1
+                    line_start_pos = i
+                continue
+            if not first or first == "#":
+                # Blank/comment-only lines change no
+                # state: a value, plain continuation, or
+                # block scalar may still follow.
+                out.append(text[i:j] if first == "#"
+                           else text[i:eol])
+                i = eol
+                if i < n:
+                    out.append("\n")
+                    i += 1
+                    line_start_pos = i
+                continue
+            line_indent = indent
+            if flow == 0:
+                if block_parent is not None \
+                        and indent <= block_parent:
+                    block_parent = None
+                if plain_parent is not None \
+                        and indent > plain_parent:
+                    continuation = True
+                    node = False
+                    colon_ok = False
+                    marker_ok = False
+                else:
+                    continuation = False
+                    plain_parent = None
+                    node = True
+                    colon_ok = True
+                    marker_ok = True
+                    if pending is not None \
+                            and indent > pending:
+                        candidate = pending
+                        colon_ok = _line_has_key_colon(
+                            text, j, eol)
+                    else:
+                        candidate = indent
+                    pending = None
+            else:
+                continuation = False
+                marker_ok = False
+            at_line_start = False
+            out.append(text[i:j])
+            i = j
+            continue
+        ch = text[i]
+        if ch == "\n":
+            out.append(ch)
+            i += 1
+            line_start_pos = i
+            at_line_start = True
+            if flow == 0 and node and not continuation:
+                pending = candidate
+            continuation = False
+            continue
+        if ch == "#" and (i == 0
+                          or text[i - 1] in " \t\r\n"):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if continuation:
+            out.append(_mask_span(ch))
             i += 1
             continue
-        if ch in "'\"":
-            quote = ch
+        col = i - line_start_pos
+        if node and ch in "'\"":
+            if colon_ok and flow == 0:
+                key_col = col
+            end = _quoted_end(text, i)
+            if end is None:
+                out.append(ch)
+                i += 1
+                node = False
+                marker_ok = False
+                if flow == 0:
+                    plain_parent = candidate
+                continue
+            body = text[i + 1:end]
+            decoded = _decoded_double_quoted(body) \
+                if ch == '"' else body.replace("''", "'")
+            if colon_ok and decoded == "BasedOnStyle":
+                out.append("'BasedOnStyle'")
+            elif not colon_ok and (
+                    decoded == "InheritParentConfig"
+                    or decoded.startswith(
+                        "InheritParentConfig=")):
+                out.append("'" + "".join(
+                    c if c not in "'\n" else " "
+                    for c in decoded) + "'")
+            else:
+                out.append(ch)
+                out.append(_mask_span(body))
+                out.append(ch)
+            if "\n" in text[i:end + 1]:
+                line_start_pos = text.rfind(
+                    "\n", i, end + 1) + 1
+            i = end + 1
+            node = False
+            marker_ok = False
+            continue
+        if node and flow == 0 and ch in "|>":
+            m = _BLOCK_HEADER_RX.match(text, i)
+            if m:
+                out.append(text[i:m.end()])
+                i = m.end()
+                if i < n and text[i] == "#":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                block_parent = candidate
+                plain_parent = None
+                node = False
+                colon_ok = False
+                marker_ok = False
+                continue
+        if node and ch in "&!":
+            end = _property_end(text, i)
+            if end is not None:
+                out.append(text[i:end])
+                i = end
+                marker_ok = False
+                continue
+        if marker_ok and flow == 0 and (
+                text.startswith("---", i)
+                or text.startswith("...", i)) and (
+                i + 3 >= n or text[i + 3] in " \t\r\n"):
+            out.append(text[i:i + 3])
+            i += 3
+            node = True
+            colon_ok = True
+            candidate = line_indent
+            continue
+        if marker_ok and flow == 0 and ch in "-?" and (
+                i + 1 >= n or text[i + 1] in " \t\r\n"):
+            out.append(ch)
+            i += 1
+            node = True
+            colon_ok = True
+            candidate = col
+            continue
+        if node and ch in "[{":
+            if flow == 0 and colon_ok:
+                key_col = col
+            flow += 1
+            out.append(ch)
+            i += 1
+            node = True
+            colon_ok = True
+            marker_ok = False
+            continue
+        if flow and ch in "]}":
+            flow -= 1
+            if flow == 0:
+                plain_parent = None
+            out.append(ch)
+            i += 1
+            node = False
+            colon_ok = True
+            marker_ok = False
+            continue
+        if flow and ch == ",":
+            out.append(ch)
+            i += 1
+            node = True
+            colon_ok = True
+            marker_ok = False
+            continue
+        if ch == ":" and colon_ok and (
+                flow or i + 1 >= n
+                or text[i + 1] in " \t\r\n'\"[{"):
+            out.append(ch)
+            i += 1
+            node = True
+            colon_ok = False
+            marker_ok = False
+            plain_parent = None
+            if flow == 0:
+                candidate = key_col
+            continue
+        if ch in " \t\r":
             out.append(ch)
             i += 1
             continue
-        if ch == "#" and (not out or out[-1] in " \t\r\n"):
-            while i < len(text) and text[i] != "\n":
-                i += 1
+        if node:
+            # A plain scalar: mask it unless it is the
+            # inherit key in key position or the inherit
+            # value in value position.
+            if colon_ok and flow == 0:
+                key_col = col
+            end = _plain_end(text, i, flow, colon_ok)
+            scalar = text[i:end]
+            stripped = scalar.strip()
+            if (colon_ok and stripped == "BasedOnStyle") \
+                    or (not colon_ok and (
+                        stripped == "InheritParentConfig"
+                        or stripped.startswith(
+                            "InheritParentConfig="))):
+                out.append(scalar)
+            else:
+                out.append(_mask_span(scalar))
+            i = end
+            node = False
+            marker_ok = False
+            if flow == 0:
+                plain_parent = candidate
             continue
         out.append(ch)
         i += 1
     return "".join(out)
-
-
-def _mask_quoted_scalars(text):
-    """TEXT with quoted scalar contents blanked (newlines
-    kept), except a scalar that IS the inherit key or
-    value: a quoted mention inside another value (say
-    CommentPragmas: ", BasedOnStyle: InheritParentConfig")
-    is data, not a declaration, while 'BasedOnStyle':
-    'InheritParentConfig' still declares. A quote only
-    opens a scalar where YAML allows one to start (after
-    whitespace or flow punctuation), so an apostrophe in
-    a plain scalar opens nothing."""
-    out, i = [], 0
-    while i < len(text):
-        ch = text[i]
-        if ch not in "'\"" or (out and out[-1]
-                               not in " \t\r\n{[,::-"):
-            out.append(ch)
-            i += 1
-            continue
-        j = i + 1
-        while j < len(text):
-            if ch == '"' and text[j] == "\\":
-                j += 2
-                continue
-            if text[j] == ch:
-                if ch == "'" and text[j + 1:j + 2] == "'":
-                    j += 2
-                    continue
-                break
-            j += 1
-        body = text[i + 1:j]
-        if body in ("BasedOnStyle", "InheritParentConfig") \
-                or body.startswith("InheritParentConfig="):
-            out.append(text[i:j + 1])
-        else:
-            out.append(ch)
-            out.append("".join(
-                c if c == "\n" else " " for c in body))
-            if j < len(text):
-                out.append(ch)
-        i = j + 1
-    return "".join(out)
-
-
-def _active_yaml(text):
-    return _mask_quoted_scalars(_strip_yaml_comments(text))
 
 
 def _declares_inherit_dir(text):
