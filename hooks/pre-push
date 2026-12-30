@@ -289,9 +289,11 @@ if [ -n "$_raw_disabled" ]; then
       case "$_entry" in
         patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
         osv-scanner|duplication|complexity|sast|hadolint|typos| \
+        clang-format| \
         10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
         40-shellcheck.sh|60-osv-scanner.sh|70-duplication.sh| \
-        80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh) ;;
+        80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh| \
+        93-clang-format.sh) ;;
         *) echo "repo-tooling: unknown check name '$_entry' in" >&2
            echo "repokit.disabled-checks — ignored (see repo-kit checks)." >&2 ;;
       esac
@@ -328,9 +330,11 @@ if [ -n "$_raw_advisory" ]; then
       case "$_entry" in
         patterns|gitleaks|hygiene|file-hygiene|shellcheck| \
         repo-checks|osv-scanner|duplication|complexity|sast|hadolint|typos| \
+        clang-format| \
         10-pattern-and-format.sh|20-gitleaks.sh|30-file-hygiene.sh| \
         40-shellcheck.sh|50-repo-checks.sh|60-osv-scanner.sh| \
-        70-duplication.sh|80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh) ;;
+        70-duplication.sh|80-complexity.sh|90-sast.sh|91-hadolint.sh|92-typos.sh| \
+        93-clang-format.sh) ;;
         *) echo "repo-tooling: unknown check name '$_entry' in" >&2
            echo "repokit.advisory-checks — ignored (see repo-kit checks)." >&2 ;;
       esac
@@ -354,6 +358,7 @@ friendly_name() {
     90-sast.sh) printf 'sast' ;;
     91-hadolint.sh) printf 'hadolint' ;;
     92-typos.sh) printf 'typos' ;;
+    93-clang-format.sh) printf 'clang-format' ;;
     *) printf '%s' "$1" ;;
   esac
 }
@@ -402,6 +407,7 @@ check_disabled() {
     90-sast.sh) _key="sast" ;;
     91-hadolint.sh) _key="hadolint" ;;
     92-typos.sh) _key="typos" ;;
+    93-clang-format.sh) _key="clang-format" ;;
     *) _key="" ;;
   esac
   case ",$DISABLED_NORM," in
@@ -435,6 +441,7 @@ check_advisory() {
     90-sast.sh) _key="sast" ;;
     91-hadolint.sh) _key="hadolint" ;;
     92-typos.sh) _key="typos" ;;
+    93-clang-format.sh) _key="clang-format" ;;
     *) _key="" ;;
   esac
   case ",$ADVISORY_NORM," in
@@ -623,15 +630,17 @@ _rgitdir=$(git rev-parse --git-dir 2>/dev/null || echo .git)
 REPOKIT_REPORT_ITEMS=$(mktemp "$_rgitdir/repokit-items.XXXXXX" 2>/dev/null || echo "")
 REPOKIT_REPORT_SKIPS=$(mktemp "$_rgitdir/repokit-skips.XXXXXX" 2>/dev/null || echo "")
 export REPOKIT_REPORT_ITEMS REPOKIT_REPORT_SKIPS
-# The coverage-gap ABORT marker (ns-59, v0.6.1): an explicit
-# coverage-gap decline (typed, or replayed from the per-push
-# memo) makes tools/coverage_gap.py append the check name to
-# this file; after each check the loop below tests it and, if
-# non-empty, aborts the rest of THIS range (the remaining
-# checks are recorded as skipped) instead of grinding through
-# prompts the user has already refused. Created here — after
-# the agent-mode scrub — like the report files above, and
-# cleared at the start of each range's check loop.
+# The coverage-gap ABORT marker (ns-59, v0.6.1; whole-push
+# semantics owner-ruled 2026-12-13): an explicit coverage-gap
+# decline (typed, or replayed from the per-push memo) makes
+# tools/coverage_gap.py append the check name to this file;
+# after each check the loop below tests it and, if non-empty,
+# stops the WHOLE push immediately — no further checks in
+# this range and no further ranges at all (the remaining
+# canonical checks of this range are recorded as skipped)
+# instead of grinding through prompts the user has already
+# refused, range after range. Created here — after the
+# agent-mode scrub — like the report files above.
 REPOKIT_GAP_ABORT=$(mktemp "$_rgitdir/repokit-gap-abort.XXXXXX" 2>/dev/null || echo "")
 export REPOKIT_GAP_ABORT
 trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPORT_SKIPS:-}" "${REPOKIT_GAP_ABORT:-}"' EXIT
@@ -639,18 +648,12 @@ trap 'rm -f "${REPOKIT_GAP_STATE:-}" "${REPOKIT_REPORT_ITEMS:-}" "${REPOKIT_REPO
 fail=0
 FAILED_CHECKS=""
 SELF_MOD_BLOCK=0
+GAP_DECLINED=""
 while IFS= read -r RANGE; do
   [ -n "$RANGE" ] || continue
   _report_range "$RANGE"
-  # Per-range abort state (ns-59): a decline in an earlier
-  # range must not abort this one sight-unseen — this range
-  # starts with a clear marker (its first gap will typically
-  # re-decline via the memo, which marks it again).
-  if [ -n "${REPOKIT_GAP_ABORT:-}" ]; then
-    : > "$REPOKIT_GAP_ABORT" 2>/dev/null || true
-  fi
   # The self-modification classification (ns-19): a
-  # dispatcher step, NOT a twelfth check — it runs for every
+  # dispatcher step, NOT a thirteenth check — it runs for every
   # push, in both modes and both profiles (no profile can
   # switch it off), classifying the COMMITTED range's paths
   # against the gate's own judging surface via
@@ -746,24 +749,36 @@ while IFS= read -r RANGE; do
     else
       _record "$_name" "passed" ""
     fi
-    # ns-59: an explicit coverage-gap decline during this
-    # check aborts the rest of THIS range. Only the marker
-    # triggers this — a check FAILURE never does. The
-    # remaining canonical checks are recorded as skipped
-    # with the abort reason (the same _record mechanism as
-    # every other skipped row), and the next range starts
-    # fresh (marker cleared at the top of the loop).
+    # ns-59, whole-push form (owner ruling 2026-12-13): an
+    # explicit coverage-gap decline during this check stops
+    # the WHOLE push — the rest of this range AND every
+    # remaining range. Only the marker triggers this — a
+    # check FAILURE never does, and neither do timeout /
+    # no-terminal declines (coverage_gap.py marks only an
+    # explicit no). The remaining canonical checks of this
+    # range are recorded as skipped with the abort reason
+    # (the same _record mechanism as every other skipped
+    # row); ranges not yet started are not checked and not
+    # reported — the push is over, and the verdict below
+    # says so. An explicit no stops the push even when the
+    # declining check is advisory in this repo: advisory
+    # downgrades a check's FINDINGS, it does not override
+    # the person answering the prompt.
     if [ -n "${REPOKIT_GAP_ABORT:-}" ] \
         && [ -s "$REPOKIT_GAP_ABORT" ]; then
-      echo "— coverage-gap decline: aborting the remaining checks for this range"
+      GAP_DECLINED=$(head -n 1 "$REPOKIT_GAP_ABORT" 2>/dev/null)
+      GAP_DECLINED="${GAP_DECLINED:-$_name}"
+      fail=1
+      echo "— coverage-gap decline at $_name: stopping the WHOLE push now — no further checks and no further ranges will run"
       for _canon in 10-pattern-and-format.sh 20-gitleaks.sh \
           30-file-hygiene.sh 40-shellcheck.sh 50-repo-checks.sh \
           60-osv-scanner.sh 70-duplication.sh 80-complexity.sh \
-          90-sast.sh 91-hadolint.sh 92-typos.sh; do
+          90-sast.sh 91-hadolint.sh 92-typos.sh \
+          93-clang-format.sh; do
         case " $_accounted " in
           *" $_canon "*) ;;
           *) _record "$(friendly_name "$_canon")" "skipped" \
-               "not run — the push was aborted at the user's coverage-gap decline"
+               "not run — the whole push was stopped at the user's coverage-gap decline"
              _accounted="$_accounted $_canon" ;;
         esac
       done
@@ -776,14 +791,15 @@ while IFS= read -r RANGE; do
   for _canon in 10-pattern-and-format.sh 20-gitleaks.sh \
       30-file-hygiene.sh 40-shellcheck.sh 50-repo-checks.sh \
       60-osv-scanner.sh 70-duplication.sh 80-complexity.sh \
-      90-sast.sh 91-hadolint.sh 92-typos.sh; do
+      90-sast.sh 91-hadolint.sh 92-typos.sh \
+      93-clang-format.sh; do
     case " $_accounted " in
       *" $_canon "*) ;;
       *) _record "$(friendly_name "$_canon")" "skipped" \
            "check script missing from the tooling checkout" ;;
     esac
   done
-  if [ "$_eligible" -eq 0 ]; then
+  if [ "$_eligible" -eq 0 ] && [ -z "$GAP_DECLINED" ]; then
     # ZERO checks ran for this range (v0.4.8, pass 4): an empty
     # or non-executable tools/checks/, or a profile matching
     # nothing, used to exit 0 — a green gate that checked
@@ -802,8 +818,17 @@ while IFS= read -r RANGE; do
         "To fix: restore the check scripts in the tooling checkout (or re-run repo-kit hooks against a complete checkout). To proceed despite the gap for one push: REPOKIT_ALLOW_COVERAGE_GAPS=1 git push …" \
         </dev/null; then
       fail=1
+      # An explicit decline of even this dispatcher-level
+      # gap stops the whole push, same as a check's decline.
+      if [ -n "${REPOKIT_GAP_ABORT:-}" ] \
+          && [ -s "$REPOKIT_GAP_ABORT" ]; then
+        GAP_DECLINED="coverage-gap"
+        echo "— coverage-gap decline: stopping the WHOLE push now — no further ranges will run"
+      fi
     fi
   fi
+  # Whole-push decline: ranges not yet started do not run.
+  [ -n "$GAP_DECLINED" ] && break
 done <<REPOKIT_RANGES
 $RANGES_NL
 REPOKIT_RANGES
@@ -865,6 +890,10 @@ if [ "$SELF_MOD_BLOCK" -eq 1 ]; then
   echo "the gate's own judging surface (self-modification, ns-19):" >&2
   echo "mandatory human review. A one-push override allowance does" >&2
   echo "NOT bypass this block." >&2
+  exit 1
+fi
+if [ -n "$GAP_DECLINED" ]; then
+  echo "repo-tooling: push stopped at your coverage-gap decline ($GAP_DECLINED) — the WHOLE push was aborted, nothing was pushed, and no further checks or ranges ran. Fix the gap (the remedy is printed above), accept it for one push, or disable that check for this repo, then re-push." >&2
   exit 1
 fi
 if [ "$fail" -ne 0 ]; then

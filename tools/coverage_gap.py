@@ -28,7 +28,12 @@ Answers are memoized per push in the file named by
 REPOKIT_GAP_STATE (created and removed by the dispatcher),
 keyed by the gap's summary: `git push --all` runs the
 checks once per range, and the same gap must not ask
-twice — while a DIFFERENT gap still asks on its own.
+twice — while a DIFFERENT gap still asks on its own. The
+memo records whether a decline was EXPLICIT (a typed
+n/no/Enter) separately from a timeout / no-terminal /
+terminal-error no: only an explicit decline aborts the
+whole push, on the first answer AND on a memo replay, so
+the replay must not upgrade a timeout into a decline.
 Everything printed is escaped for control characters: the
 summaries can contain filenames from pushed commits, and a
 crafted name must not be able to fake or bury the [y/N]
@@ -91,6 +96,12 @@ def _tty():
 
 
 def _memo(key):
+    """(answer, explicit_decline) for KEY, or None. The
+    stored value is y (accepted), n (declined without an
+    explicit answer — timeout, terminal error, EOF junk),
+    or x (explicitly declined). A legacy plain n reads as
+    non-explicit: when in doubt, never abort a whole push
+    on a decline nobody typed."""
     path = os.environ.get("REPOKIT_GAP_STATE")
     if not path:
         return None
@@ -99,32 +110,36 @@ def _memo(key):
             for line in fh:
                 k, _, v = line.rstrip("\n").partition(" ")
                 if k == key:
-                    return v == "y"
+                    return v == "y", v == "x"
     except OSError:
         pass
     return None
 
 
-def _memo_save(key, answer):
+def _memo_save(key, answer, explicit_decline=False):
     path = os.environ.get("REPOKIT_GAP_STATE")
     if not path:
         return
+    value = "y" if answer else \
+        "x" if explicit_decline else "n"
     try:
         with open(path, "a", encoding="utf-8") as fh:
-            fh.write(f"{key} {'y' if answer else 'n'}\n")
+            fh.write(f"{key} {value}\n")
     except OSError:
         pass
 
 
 def _mark_gap_abort(check):
-    """Record an explicit decline for the dispatcher (ns-59):
-    when REPOKIT_GAP_ABORT names a marker file (the dispatcher
-    sets it per push), append this check's name. The dispatcher
-    sees the non-empty marker after the check runs and aborts
-    the rest of the range. Only explicit declines mark it —
-    timeout, no-terminal and terminal-error declines do not,
-    so CI still completes its full report. Standalone use
-    (no dispatcher, var unset) is unchanged."""
+    """Record an explicit decline for the dispatcher (ns-59,
+    whole-push form owner-ruled 2026-12-13): when
+    REPOKIT_GAP_ABORT names a marker file (the dispatcher
+    sets it per push), append this check's name. The
+    dispatcher sees the non-empty marker after the check
+    runs and stops the WHOLE push immediately — no further
+    checks, no further ranges. Only explicit declines mark
+    it — timeout, no-terminal and terminal-error declines do
+    not, so CI still completes its full report. Standalone
+    use (no dispatcher, var unset) is unchanged."""
     path = os.environ.get("REPOKIT_GAP_ABORT")
     if not path:
         return
@@ -157,12 +172,14 @@ def coverage_gap_ok(summary, remedy, check=None):
     key = hashlib.sha256(summary.encode("utf-8")).hexdigest()[:16]
     memo = _memo(key)
     if memo is not None:
+        memo_answer, memo_explicit = memo
         print(f"coverage gap already answered this push "
-              f"({'proceeding' if memo else 'stopping'}): "
+              f"({'proceeding' if memo_answer else 'stopping'}): "
               f"{summary}")
-        if memo:
+        if memo_answer:
             return accepted()
-        _mark_gap_abort(check)
+        if memo_explicit:
+            _mark_gap_abort(check)
         return False
     tty = _tty()
     if tty is None:
@@ -262,7 +279,7 @@ def coverage_gap_ok(summary, remedy, check=None):
         return False
     finally:
         tty.close()
-    _memo_save(key, answer)
+    _memo_save(key, answer, explicit_decline)
     if answer:
         print("coverage gap confirmed by the user for this "
               "push — proceeding.")
