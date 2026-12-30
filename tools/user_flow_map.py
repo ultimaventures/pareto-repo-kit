@@ -284,14 +284,32 @@ def _gap_owned(text):
 def _split_row(line):
     """Markdown table cells: split on UNESCAPED pipes only,
     so a label carrying an escaped pipe stays one cell and the columns
-    after it do not shift. Escaped pipes and backslashes unescape; other
-    backslashes ride verbatim."""
-    cells, cur, i = [], [], 0
+    after it do not shift. Escaped pipes unescape everywhere (the
+    table split runs before inline parsing); escaped backslashes
+    unescape only OUTSIDE a backtick code span, where Markdown
+    processes no escapes, so a code-spanned anchor keeps its
+    literal backslashes. Other backslashes ride verbatim."""
+    cells, cur, i, ticks = [], [], 0, 0
     while i < len(line):
         ch = line[i]
-        if ch == "\\" and i + 1 < len(line) \
-                and line[i + 1] in "|\\":
-            cur.append(line[i + 1])
+        if ch == "`":
+            j = i
+            while j < len(line) and line[j] == "`":
+                j += 1
+            cur.append(line[i:j])
+            if not ticks:
+                ticks = j - i
+            elif j - i == ticks:
+                ticks = 0
+            i = j
+        elif ch == "\\" and i + 1 < len(line) \
+                and line[i + 1] == "|":
+            cur.append("|")
+            i += 2
+        elif ch == "\\" and not ticks \
+                and i + 1 < len(line) \
+                and line[i + 1] == "\\":
+            cur.append("\\")
             i += 2
         elif ch == "|":
             cells.append("".join(cur))

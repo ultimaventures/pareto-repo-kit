@@ -531,20 +531,66 @@ def _strip_yaml_comments(text):
     return "".join(out)
 
 
+def _mask_quoted_scalars(text):
+    """TEXT with quoted scalar contents blanked (newlines
+    kept), except a scalar that IS the inherit key or
+    value: a quoted mention inside another value (say
+    CommentPragmas: ", BasedOnStyle: InheritParentConfig")
+    is data, not a declaration, while 'BasedOnStyle':
+    'InheritParentConfig' still declares. A quote only
+    opens a scalar where YAML allows one to start (after
+    whitespace or flow punctuation), so an apostrophe in
+    a plain scalar opens nothing."""
+    out, i = [], 0
+    while i < len(text):
+        ch = text[i]
+        if ch not in "'\"" or (out and out[-1]
+                               not in " \t\r\n{[,::-"):
+            out.append(ch)
+            i += 1
+            continue
+        j = i + 1
+        while j < len(text):
+            if ch == '"' and text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == ch:
+                if ch == "'" and text[j + 1:j + 2] == "'":
+                    j += 2
+                    continue
+                break
+            j += 1
+        body = text[i + 1:j]
+        if body in ("BasedOnStyle", "InheritParentConfig") \
+                or body.startswith("InheritParentConfig="):
+            out.append(text[i:j + 1])
+        else:
+            out.append(ch)
+            out.append("".join(
+                c if c == "\n" else " " for c in body))
+            if j < len(text):
+                out.append(ch)
+        i = j + 1
+    return "".join(out)
+
+
+def _active_yaml(text):
+    return _mask_quoted_scalars(_strip_yaml_comments(text))
+
+
 def _declares_inherit_dir(text):
     """True when TEXT actively declares the directory
     form BasedOnStyle: InheritParentConfig=<directory>
-    (block or flow style, comments excluded)."""
-    return bool(_INHERIT_DIR_RX.search(
-        _strip_yaml_comments(text)))
+    (block or flow style, comments and quoted mentions
+    excluded)."""
+    return bool(_INHERIT_DIR_RX.search(_active_yaml(text)))
 
 
 def _declares_inherit(text):
     """True when TEXT actively declares BasedOnStyle:
     InheritParentConfig (block or flow style, comments
-    excluded)."""
-    return bool(_INHERIT_RX.search(
-        _strip_yaml_comments(text)))
+    and quoted mentions excluded)."""
+    return bool(_INHERIT_RX.search(_active_yaml(text)))
 
 
 def _inherit_escape(repo, tree, modes, cfg):

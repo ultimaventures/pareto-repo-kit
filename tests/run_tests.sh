@@ -8380,6 +8380,20 @@ assert not cf._declares_inherit_dir(
     "BasedOnStyle: LLVM\n")
 assert not cf._declares_inherit_dir(
     "BasedOnStyle: InheritParentConfig\n")
+# Round 6: a quoted mention inside another value is
+# data, not a declaration; a quoted key/value pair
+# still declares, directory form included.
+assert not cf._declares_inherit_dir(
+    "BasedOnStyle: LLVM\n"
+    'CommentPragmas: ", BasedOnStyle:'
+    ' InheritParentConfig=/x"\n')
+assert not cf._declares_inherit(
+    "CommentPragmas: ', BasedOnStyle:"
+    " InheritParentConfig'\n")
+assert cf._declares_inherit(
+    "'BasedOnStyle': 'InheritParentConfig'\n")
+assert cf._declares_inherit_dir(
+    '"BasedOnStyle": "InheritParentConfig=/x"\n')
 # Round 4: the source excerpt echoed after a violation
 # header is not an analyzer error, even when the line
 # itself contains ": error:"; genuine config/engine
@@ -8822,6 +8836,21 @@ assert not u._DECISION_RX.search(
     "Decision count: happy 1" + " " * 40000 + "x")
 assert time.monotonic() - t0 < 2, \
     "decision header whitespace backtracks"
+# Round 6: backslashes inside a code span are literal
+# (Markdown processes no escapes there), so a
+# code-spanned anchor keeps them; an escaped pipe
+# still unescapes inside a span, and an escaped
+# backslash still unescapes outside one.
+cells = u._split_row(
+    r'| a | entry | Start | `src/a.c :: "C:\\tmp"`'
+    " | b | - |")
+assert cells[3] == r'`src/a.c :: "C:\\tmp"`', cells
+cells = u._split_row(
+    r"| a | entry | `Save \| Close` | x | b | - |")
+assert cells[2] == "`Save | Close`", cells
+cells = u._split_row(
+    r"| a | entry | C:\\tmp | x | b | - |")
+assert cells[2] == r"C:\tmp", cells
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?
