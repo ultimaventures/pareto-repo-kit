@@ -8329,16 +8329,30 @@ assert "/p.so" not in str(out) and "/q.so" not in str(out), out
 assert out[3]["arguments"] == [
     "c++", "-Xclang", "-internal-isystem",
     "-Xclang", "/usr/include", "-c", "x.cpp"], out
-assert cf._INHERIT_RX.search(
+assert cf._declares_inherit(
     "{BasedOnStyle: InheritParentConfig}")
-assert cf._INHERIT_RX.search(
+assert cf._declares_inherit(
     "{ BasedOnStyle: 'InheritParentConfig',"
     " IndentWidth: 4 }")
-assert cf._INHERIT_RX.search(
+assert cf._declares_inherit(
     "BasedOnStyle: InheritParentConfig\n")
-assert not cf._INHERIT_RX.search("BasedOnStyle: LLVM")
-assert not cf._INHERIT_RX.search(
+assert not cf._declares_inherit("BasedOnStyle: LLVM")
+assert not cf._declares_inherit(
     "{BasedOnStyle: InheritParentConfigX}")
+# Round 3: a commented example is documentation, not an
+# active inherit; a trailing comment does not hide one,
+# and a quoted # is not a comment.
+assert not cf._declares_inherit(
+    "BasedOnStyle: LLVM\n"
+    "# Example: {BasedOnStyle: InheritParentConfig}\n")
+assert not cf._declares_inherit(
+    "# BasedOnStyle: InheritParentConfig\n"
+    "BasedOnStyle: LLVM\n")
+assert cf._declares_inherit(
+    "BasedOnStyle: InheritParentConfig # inherit\n")
+assert cf._declares_inherit(
+    'Custom: "# not a comment"\n'
+    "BasedOnStyle: InheritParentConfig\n")
 work = pathlib.Path(sys.argv[2]) / "cpp-symlink-unit"
 repo = work / "repo"
 (repo / "src").mkdir(parents=True)
@@ -8353,6 +8367,8 @@ git("config", "user.name", "t")
 os.symlink("../include/api.h", repo / "src/api.h")
 (repo / "shared.yaml").write_text("BasedOnStyle: LLVM\n")
 os.symlink("shared.yaml", repo / ".clang-format")
+os.symlink("shared.yaml", repo / ".gersemirc")
+os.symlink("shared.yaml", repo / ".clang-tidy")
 os.symlink("../../outside.h", repo / "src/escape.h")
 os.symlink("loop2.h", repo / "src/loop1.h")
 os.symlink("loop1.h", repo / "src/loop2.h")
@@ -8374,6 +8390,22 @@ assert bad and "escaping" in bad[1], bad
 bad = cf._extract(str(repo), tree, modes, str(dest),
                   ["src/loop1.h"])
 assert bad and "loop" in bad[1], bad
+# Round 3: agent mode does not honour a symlinked root
+# check config (the target is unclassified gate surface):
+# the blocking tier fails by name, the advisory tiers
+# skip by name. Personal-mode extraction above still
+# follows the link.
+assert cf._symlinked(modes, [".clang-format"]) == \
+    ".clang-format"
+assert cf._clang_format_tier(
+    str(repo), tree, modes, ["src/api.h"], True, {},
+    "HEAD", False) == 1
+assert cf._gersemi_tier(
+    str(repo), tree, modes, ["CMakeLists.txt"], True,
+    {}, "HEAD") == 0
+assert cf._clang_tidy_tier(
+    str(repo), tree, modes, ["src/api.h"], True, {},
+    "HEAD") == 0
 stub = work / "bin"
 stub.mkdir()
 exe = stub / "clang-format"
@@ -8572,10 +8604,10 @@ for good in ("owner=dan", "sprint=next",
 # the node table is reported, not dropped, while an
 # unrelated table's rows stay out.
 t0 = time.monotonic()
-assert u._MERMAID_RX.findall(
+assert u._mermaid_diagrams(
     "```mermaid\n" + "\n" * 32000) == []
 assert time.monotonic() - t0 < 2, "mermaid fence backtracks"
-assert u._MERMAID_RX.findall(
+assert u._mermaid_diagrams(
     "```mermaid  \nflowchart TD\n```")
 t0 = time.monotonic()
 long_id = "a" * 16000
@@ -8604,6 +8636,54 @@ cells = u._split_row(
     "| src/main.py :: showWelcome | retry | \u2014 |")
 assert cells[2] == '"Failed|retry" / "OK"', cells
 assert cells[3] == "src/main.py :: showWelcome", cells
+# Round 3: inline backticks in a label never close the
+# diagram (CommonMark closing fence is a whole line,
+# same character, at least as long, nothing after it);
+# unmatched curly quotes and unclosed label openers stay
+# linear; a map blob that cannot be read is a named
+# advisory skip, not a traceback.
+diagram = u._mermaid_diagrams(
+    "```mermaid\nflowchart TD\n"
+    '  a["```"] --> b --> c\n'
+    "```\n")
+assert len(diagram) == 1 and "b --> c" in diagram[0], diagram
+assert u._diagram_nodes(diagram[0]) == set("abc")
+long_fence = u._mermaid_diagrams(
+    "````mermaid\nflowchart TD\na --> b\n```\n"
+    "c --> d\n````\n")
+assert len(long_fence) == 1 \
+    and "c --> d" in long_fence[0], long_fence
+assert u._mermaid_diagrams(
+    "~~~mermaid\nflowchart TD\na --> b\n~~~\n")
+assert u._mermaid_diagrams(
+    "```mermaid\nflowchart TD\na --> b\n"
+    "``` trailing\nc --> d\n```\n")[0].count("-->") == 2
+assert u._has_quoted('"Failed" / "Retry"')
+assert u._has_quoted("\u201cFailed\u201d")
+assert not u._has_quoted("Failed, retry?")
+assert not u._has_quoted('""')
+assert not u._has_quoted("\u201c\u201d")
+t0 = time.monotonic()
+assert not u._has_quoted("\u201c" * 64000)
+assert time.monotonic() - t0 < 2, "curly-quote scan backtracks"
+t0 = time.monotonic()
+u._diagram_nodes("a[" * 32000)
+u._diagram_nodes("a(" * 32000)
+u._diagram_nodes("a{" * 32000)
+assert time.monotonic() - t0 < 2, "label regex backtracks"
+assert u._diagram_nodes(
+    "a([Start]) --> b") == set("ab")
+assert u._diagram_nodes(
+    "a[Open (beta)] --> b{Yes?}") == set("ab")
+u._tree_blobs = lambda repo, tip: {
+    "docs/user-flow-map.md": "deadbeef"}
+def _boom(repo, blob, limit=None):
+    raise RuntimeError("blob gone")
+u.check_blobs.blob_bytes = _boom
+lines = u.advisory_lines(".", "HEAD")
+assert any("advisory check skipped" in line
+           and "blob could not be read" in line
+           for line in lines), lines
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?

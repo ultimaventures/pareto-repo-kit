@@ -64,12 +64,15 @@ _DECISION_RX = re.compile(
     r"(?im)^[ \t]*\*{0,2}decision count:[ \t]*"
     r"happy(?: path)?[ \t]+(\d+)[ \t]*◆?[ \t]*,[ \t]*"
     r"worst(?: path)?[ \t]+(\d+)")
-# Horizontal whitespace only after the fence word: \s*
-# overlaps the DOTALL capture, so an unclosed fence
-# followed by tens of thousands of newlines backtracks
-# through every split of them.
-_MERMAID_RX = re.compile(r"```mermaid[ \t]*\r?\n(.*?)```",
-                         re.DOTALL)
+# Mermaid fences are parsed line by line (CommonMark
+# fence rules), never by a DOTALL regex: a regex closing
+# fence matches inline backticks inside a node label
+# (a["```"] would end the diagram early and hide every
+# node after it), and \s* after the fence word overlaps
+# the capture so an unclosed fence over tens of thousands
+# of newlines backtracks through every split of them.
+_FENCE_RX = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*"
+                       r"([^`]*?)[ \t]*$")
 _GAP_RX = re.compile(r"GAP:\s*((?:\\.|[^\n|])*)")
 _GAP_OWNER_RX = re.compile(
     r"\b(?:owner|sprint)\s*=\s*"
@@ -85,7 +88,25 @@ _MANUAL_RX = re.compile(
     r"\b(settings|preferences|manually|by hand|"
     r"config file|restart the (app|computer))\b",
     re.IGNORECASE)
-_QUOTED_RX = re.compile(r'"[^"]+"|“[^”]+”')
+
+
+def _has_quoted(text):
+    """True when TEXT carries a non-empty straight- or
+    curly-quoted string. A linear scan, not a regex:
+    "[^"]+"-style patterns retry the remaining suffix at
+    every unmatched opener, so a label of tens of
+    thousands of unmatched “ characters stalls the
+    synchronous pre-push report for seconds."""
+    for opener, closer in (('"', '"'), ("“", "”")):
+        i = text.find(opener)
+        while i != -1:
+            j = text.find(closer, i + 1)
+            if j == -1:
+                break
+            if j > i + 1:
+                return True
+            i = text.find(opener, j + 1)
+    return False
 
 
 def _clean(text):
@@ -95,6 +116,33 @@ def _clean(text):
     return "".join(
         ch if (ord(ch) >= 32 and ord(ch) != 127)
         else f"\\x{ord(ch):02x}" for ch in text)
+
+
+def _mermaid_diagrams(text):
+    """The Mermaid diagram bodies in TEXT, by line-based
+    CommonMark fence parsing: an opening fence (up to
+    three leading spaces, three or more backticks or
+    tildes, info string exactly "mermaid") is closed
+    only by a line that is a fence of the same character,
+    at least as long, with nothing after it but
+    whitespace. Inline backticks in a node label are
+    label text, never a closing fence. An unclosed fence
+    yields no diagram. Linear in the map's size."""
+    diagrams, cur, fence = [], None, None
+    for line in text.splitlines():
+        m = _FENCE_RX.match(line)
+        if cur is None:
+            if m and m.group(3) == "mermaid":
+                fence, cur = m.group(2), []
+            continue
+        if m and not m.group(3) \
+                and m.group(2)[0] == fence[0] \
+                and len(m.group(2)) >= len(fence):
+            diagrams.append("\n".join(cur))
+            cur, fence = None, None
+        else:
+            cur.append(line)
+    return diagrams
 
 
 def _tree_blobs(repo, tip):
@@ -161,9 +209,12 @@ def _diagram_nodes(diagram):
     # long bracket-less identifier retries the match from
     # every character inside it (quadratic on a crafted
     # diagram).
+    # Each label class also stops at its own opener:
+    # a[a[a[… otherwise scans to end-of-line per opener
+    # (quadratic on a crafted line of unclosed labels).
     text = re.sub(r"(?<![\w-])([A-Za-z][\w-]*)[ \t]*"
-                  r"(?:\[[^\]\n]*\]|\([^)\n]*\)|"
-                  r"\{[^}\n]*\})", r"\1", text)
+                  r"(?:\[[^\[\]\n]*\]|\([^()\n]*\)|"
+                  r"\{[^{}\n]*\})", r"\1", text)
     nodes = set()
     for stmt in re.split(r"[;\n]", text):
         stmt = stmt.strip()
@@ -286,7 +337,7 @@ def _check_map(repo, blobs, path, text):
         findings.append(
             "decision-count header present but no ◆ "
             "decision markers in the map")
-    diagrams = _MERMAID_RX.findall(text)
+    diagrams = _mermaid_diagrams(text)
     if not diagrams:
         findings.append(
             "no Mermaid phase diagram (want one ```mermaid "
@@ -330,7 +381,7 @@ def _check_map(repo, blobs, path, text):
                     f"{row['kind']} node {nid} has no "
                     "remediation edge and no GAP: marker")
         if row["kind"] in ("question", "error") and \
-                not _QUOTED_RX.search(row["label"]):
+                not _has_quoted(row["label"]):
             findings.append(
                 f"{row['kind']} node {nid} does not quote "
                 "its exact headline/button copy")
@@ -410,8 +461,20 @@ def advisory_lines(repo, tip):
             "(docs/ for end-user products, dev-resources/ "
             "for internal tools)")
     for path in present:
-        data = check_blobs.blob_bytes(
-            repo, blobs[path], limit=ANCHOR_FILE_CAP)
+        try:
+            data = check_blobs.blob_bytes(
+                repo, blobs[path], limit=ANCHOR_FILE_CAP)
+        except Exception:
+            # A tip tree that lists the map but cannot
+            # produce its blob (a deleted loose object is
+            # the seen shape) is a named advisory skip,
+            # never a traceback out of the CLI/report.
+            lines.append(
+                f"user-flow-map: advisory check skipped "
+                f"— {path} is in the tip tree but its "
+                "blob could not be read; freshness "
+                "unverified (never blocks a push)")
+            continue
         if data is None:
             lines.append(
                 f"user-flow-map: advisory — {path} is over "

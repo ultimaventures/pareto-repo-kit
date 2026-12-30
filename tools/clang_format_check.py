@@ -44,7 +44,14 @@ classification covers, so it does not get to weaken the
 check that judges the agent. A root config change IS
 classified (tools/self_modification.py), which is what
 makes honouring the committed root config safe in both
-modes. Agent mode is marker-OR-env (hooks/enforced.marker
+modes — unless the root config is a committed SYMLINK:
+the classifier sees the link's name, not its target's, so
+an agent could edit the unclassified target in the same
+push and reconfigure its own judge. Agent mode therefore
+does not honour a symlinked root check config in this
+driver (the blocking tier fails by name; the advisory
+tiers skip by name). Personal mode keeps symlink support:
+the owner is the reviewer there. Agent mode is marker-OR-env (hooks/enforced.marker
 in the tooling checkout, or REPOKIT_AGENT_MODE=1 from the
 dispatcher), one test shared by config discovery and tool
 lookup, so direct invocation of the wrapper or this driver
@@ -367,6 +374,19 @@ def _blob_data(repo, tree, modes, path):
     return check_blobs.blob_bytes(repo, tree[cur]), None
 
 
+def _symlinked(modes, paths):
+    """The first of PATHS that is a committed symlink, or
+    None. Agent mode does not honour a symlinked root
+    check config (see header): the self-modification
+    classifier covers the link's name, never its target's,
+    so the target could be edited unclassified in the
+    same push that it judges."""
+    for path in paths:
+        if path and modes.get(path) == "120000":
+            return path
+    return None
+
+
 def _extract(repo, tree, modes, root, paths):
     """Extract PATHS' tip blobs under ROOT at their repo
     paths, dereferencing committed symlinks to their
@@ -419,6 +439,54 @@ _INHERIT_RX = re.compile(
     r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
 
 
+def _strip_yaml_comments(text):
+    """TEXT with YAML comments removed: a # at a line
+    start or after whitespace, outside single/double
+    quotes, comments out the rest of its line. The
+    inherit check must see active keys only — a commented
+    example ("# {BasedOnStyle: InheritParentConfig}") is
+    documentation, not a style that escapes the tree.
+    Quoted # characters ride verbatim."""
+    out, i, quote = [], 0, None
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if quote == '"' and ch == "\\" \
+                    and i + 1 < len(text):
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and text[i + 1:i + 2] == "'":
+                    out.append("'")  # YAML '' escape
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#" and (not out or out[-1] in " \t\r\n"):
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _declares_inherit(text):
+    """True when TEXT actively declares BasedOnStyle:
+    InheritParentConfig (block or flow style, comments
+    excluded)."""
+    return bool(_INHERIT_RX.search(
+        _strip_yaml_comments(text)))
+
+
 def _inherit_escape(repo, tree, modes, cfg):
     """The config in CFG's InheritParentConfig chain whose
     parent would be searched for ABOVE the repo root, or
@@ -431,7 +499,7 @@ def _inherit_escape(repo, tree, modes, cfg):
     cur = cfg
     while True:
         data, _problem = _blob_data(repo, tree, modes, cur)
-        if data is None or not _INHERIT_RX.search(
+        if data is None or not _declares_inherit(
                 data.decode("utf-8", "replace")):
             return None
         cur_dir = os.path.dirname(cur)
@@ -495,6 +563,25 @@ def _clang_format_tier(repo, tree, modes, sources, agent,
               "accepted for this push (the advisory tiers "
               "below still ran)")
         return 0
+    if agent:
+        linked = _symlinked(
+            modes, sorted(covered)
+            + ([FORMAT_IGNORE] if FORMAT_IGNORE in tree
+               else []))
+        if linked:
+            print(f"clang-format: {_display(linked)} is a "
+                  "committed symlink, and agent mode does "
+                  "not honour a symlinked root check "
+                  "config — the self-modification "
+                  "classification covers the link's name, "
+                  "not its target's, so the target could "
+                  "be edited unclassified in the push it "
+                  "judges. This tier FAILED TO RUN: that "
+                  "is not a finding and it is not a pass. "
+                  f"Fix: commit {_display(linked)} as a "
+                  "regular file (personal mode keeps "
+                  "symlink support).")
+            return 1
     exe, problem = _tool_at_pin("clang-format", pins)
     if problem:
         print(f"clang-format: {problem} — the format check "
@@ -696,6 +783,13 @@ def _gersemi_tier(repo, tree, modes, cmake, agent, pins,
                           "cmake-format, so gersemi does "
                           "not impose a second formatter")
                     return 0
+    if agent and _symlinked(modes, [".gersemirc"]):
+        print("gersemi: SKIPPED (advisory) — .gersemirc "
+              "is a committed symlink, and agent mode "
+              "does not honour a symlinked root check "
+              "config (its target is not classified gate "
+              "surface); CMake formatting was not checked")
+        return 0
     exe, problem = _tool_at_pin("gersemi", pins)
     if problem:
         print(f"gersemi: SKIPPED (advisory) — {problem}; "
@@ -915,10 +1009,18 @@ def _sanitize_db(entries):
     return out
 
 
-def _clang_tidy_tier(repo, tree, modes, sources, pins,
-                     range_expr):
+def _clang_tidy_tier(repo, tree, modes, sources, agent,
+                     pins, range_expr):
     """Advisory: always returns 0."""
     if not sources:
+        return 0
+    if agent and _symlinked(modes, [".clang-tidy"]):
+        print("clang-tidy: SKIPPED (advisory) — "
+              ".clang-tidy is a committed symlink, and "
+              "agent mode does not honour a symlinked "
+              "root check config (its target is not "
+              "classified gate surface); nothing was "
+              "analysed")
         return 0
     if ".clang-tidy" not in tree:
         print("clang-tidy: SKIPPED (advisory) — no root "
@@ -1098,8 +1200,8 @@ def main(argv=None):
                             args.gap_accepted)
     _gersemi_tier(repo, tree, modes, cmake, agent, pins,
                   args.range)
-    _clang_tidy_tier(repo, tree, modes, sources, pins,
-                     args.range)
+    _clang_tidy_tier(repo, tree, modes, sources, agent,
+                     pins, args.range)
     return rc
 
 
