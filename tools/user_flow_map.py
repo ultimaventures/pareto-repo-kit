@@ -64,14 +64,22 @@ _DECISION_RX = re.compile(
     r"(?im)^[ \t]*\*{0,2}decision count:[ \t]*"
     r"happy(?: path)?[ \t]+(\d+)[ \t]*◆?[ \t]*,[ \t]*"
     r"worst(?: path)?[ \t]+(\d+)")
-_MERMAID_RX = re.compile(r"```mermaid\s*\n(.*?)```",
+# Horizontal whitespace only after the fence word: \s*
+# overlaps the DOTALL capture, so an unclosed fence
+# followed by tens of thousands of newlines backtracks
+# through every split of them.
+_MERMAID_RX = re.compile(r"```mermaid[ \t]*\r?\n(.*?)```",
                          re.DOTALL)
 _GAP_RX = re.compile(r"GAP:\s*((?:\\.|[^\n|])*)")
 _GAP_OWNER_RX = re.compile(
     r"\b(?:owner|sprint)\s*=\s*"
     r"(?!(?:owner|sprint)=)[^\s,;|]+", re.IGNORECASE)
+# The explanation must carry a non-separator character:
+# "wont-fix:" / "wont-fix —" alone own nothing (the
+# separator is not the reason).
 _GAP_WONTFIX_RX = re.compile(
-    r"\b(?:wont-fix|won't fix)\b\s*[:\-—]?\s*\S+",
+    r"\b(?:wont-fix|won't fix)\b[ \t]*"
+    r"(?:[:\-—][ \t]*)*[^\s:\-—|]",
     re.IGNORECASE)
 _MANUAL_RX = re.compile(
     r"\b(settings|preferences|manually|by hand|"
@@ -148,9 +156,14 @@ def _diagram_nodes(diagram):
     text = re.sub(r"\|[^|\n]*\|", "", text)
     # Node-definition labels: a[label] / a(label) / a{label}
     # keep the id, drop the label (nested brackets in a
-    # label are beyond this advisory count).
-    text = re.sub(r"([A-Za-z][\w-]*)\s*(?:\[[^\]\n]*\]|"
-                  r"\([^)\n]*\)|\{[^}\n]*\})", r"\1", text)
+    # label are beyond this advisory count). The lookbehind
+    # anchors the id at its first character: without it a
+    # long bracket-less identifier retries the match from
+    # every character inside it (quadratic on a crafted
+    # diagram).
+    text = re.sub(r"(?<![\w-])([A-Za-z][\w-]*)[ \t]*"
+                  r"(?:\[[^\]\n]*\]|\([^)\n]*\)|"
+                  r"\{[^}\n]*\})", r"\1", text)
     nodes = set()
     for stmt in re.split(r"[;\n]", text):
         stmt = stmt.strip()
@@ -219,18 +232,34 @@ def _split_row(line):
 
 
 def _node_rows(text):
-    """Node-table rows: markdown table rows whose second
-    cell is a known kind. Returns dicts with the standard's
-    columns (ID | Kind | Label | Evidence | Remediation |
-    Flags); short rows pad with empty cells so the checks
-    below name what is missing instead of crashing."""
+    """Node-table rows. A table is the node table when its
+    header is the standard's (ID | Kind | …); rows inside
+    it are node rows whatever their Kind cell says, so an
+    unknown kind (Error for error) is reported instead of
+    silently dropping the row and every check it owed.
+    Known-kind rows outside such a table still count
+    (header-less maps); unrelated tables do not. Returns
+    dicts with the standard's columns (ID | Kind | Label |
+    Evidence | Remediation | Flags); short rows pad with
+    empty cells so the checks below name what is missing
+    instead of crashing."""
     rows = []
+    in_node_table = False
     for line in text.splitlines():
         line = line.strip()
         if not line.startswith("|"):
+            in_node_table = False
             continue
         cells = _split_row(line)
-        if len(cells) < 2 or cells[1] not in KINDS:
+        if len(cells) < 2:
+            continue
+        if cells[0].lower() == "id" and \
+                cells[1].lower() == "kind":
+            in_node_table = True
+            continue
+        if all(set(c) <= set("-: ") and c for c in cells):
+            continue  # separator row
+        if cells[1] not in KINDS and not in_node_table:
             continue
         cells += [""] * (6 - len(cells))
         rows.append({"id": cells[0], "kind": cells[1],
@@ -289,6 +318,11 @@ def _check_map(repo, blobs, path, text):
     anchor_cache = {}
     for row in rows:
         nid = _clean(row["id"]) or "(unnamed)"
+        if row["kind"] not in KINDS:
+            findings.append(
+                f"node {nid} has unknown kind "
+                f"'{_clean(row['kind'])[:40]}' (want one "
+                "of: " + "/".join(KINDS) + ")")
         if row["kind"] in ("error", "timeout"):
             rem = row["remediation"]
             if not rem or rem in ("—", "-"):

@@ -73,7 +73,10 @@ the tip tree, never by added-line intervals: a
 deletion-only edit, a pure rename, or a -diff/binary
 attribute must not hide a changed source), graded from
 the range's committed BLOBS extracted to a temp dir (never the working
-tree — the v0.4.8 rule), with ONE stated exception:
+tree — the v0.4.8 rule; a committed symlink extracts as
+its in-repo target's content, and a link escaping the
+tree is a named failure, never the target pathname
+graded as a source), with ONE stated exception:
 clang-tidy needs the build tree that produced its
 database (headers, generated files, absolute paths), so
 its advisory leg reads the working-tree copies of the
@@ -81,7 +84,8 @@ changed sources and the working tree's database. It never
 blocks, so the exception can only ever cost advice, never
 launder a verdict. The database copy handed to the engine
 has plugin-loading flags stripped (-fplugin, -Xclang
--load/-add-plugin/-plugin) and response-file arguments
+-load/-add-plugin/-plugin in separated and joined
+-Xclang= spellings) and response-file arguments
 (@file, whose contents the engine would expand unseen —
 plugin flags could hide inside) removed: a compile
 command must not become code execution inside the gate.
@@ -182,7 +186,11 @@ def _resolve_tool(name):
     there too — the two must agree."""
     found = shutil.which(name)
     if found:
-        return found
+        # Absolute: a relative PATH entry (PATH=bin:$PATH)
+        # resolves here, in the caller's directory, but the
+        # engines run from the extraction temp dir, where
+        # that relative path does not exist.
+        return os.path.abspath(found)
     if _agent_mode():
         return None
     tools_dir = os.environ.get("REPOKIT_TOOLS_DIR")
@@ -193,7 +201,7 @@ def _resolve_tool(name):
         tools_dir = os.path.join(home, ".local", "bin")
     cand = os.path.join(tools_dir, name)
     if os.path.isfile(cand) and os.access(cand, os.X_OK):
-        return cand
+        return os.path.abspath(cand)
     return None
 
 
@@ -295,27 +303,84 @@ def _config_for(path, tree, names, agent):
     return None
 
 
+def _tree_modes(repo, tip):
+    """{path: git mode} for the tip tree. The tree dict
+    _range_changed_paths returns carries blob ids only;
+    the mode is what tells a symlink (120000) from a
+    regular file — without it a symlinked source extracts
+    as a regular file holding its target's pathname, and
+    the formatter grades the pathname, not the header."""
+    modes = {}
+    raw = check_blobs._git(repo, "ls-tree", "-r", "-z", tip)
+    for record in raw.split(b"\x00"):
+        meta, sep, raw_path = record.partition(b"\t")
+        fields = meta.split(b" ")
+        if sep and len(fields) == 3 and \
+                fields[1] == b"blob" and raw_path:
+            modes[raw_path.decode(
+                "utf-8", "surrogateescape")] = \
+                fields[0].decode("ascii")
+    return modes
+
+
 def _pick(repo, range_expr):
-    """(tree, sources, cmake): the range's changed C/C++
-    sources and CMake files, sorted. Raises RangeFailure
-    when the range cannot be read."""
-    _tip, tree, changed = _range_changed_paths(
+    """(tree, modes, sources, cmake): the range's changed
+    C/C++ sources and CMake files, sorted. Raises
+    RangeFailure when the range cannot be read."""
+    tip, tree, changed = _range_changed_paths(
         repo, range_expr)
     sources = [p for p in changed if _is_cpp(p)]
     cmake = [p for p in changed if _is_cmake(p)]
-    return tree, sources, cmake
+    return tree, _tree_modes(repo, tip), sources, cmake
 
 
-def _extract(repo, tree, root, paths):
+def _blob_data(repo, tree, modes, path):
+    """(data, problem): PATH's tip bytes, following a
+    committed symlink chain to its final in-repo target.
+    A link that is absolute, escapes the repo, points at
+    nothing committed, or loops is a named problem, never
+    silently the target pathname parsed as content (a
+    symlinked .clang-format is a config, not the string
+    naming one). Data is None with problem None when the
+    final blob is over the extraction limit."""
+    seen = set()
+    cur = path
+    while modes.get(cur) == "120000":
+        if cur in seen:
+            return None, "is a symlink loop"
+        seen.add(cur)
+        raw = check_blobs.blob_bytes(repo, tree[cur])
+        if raw is None:
+            return None, None
+        target = raw.decode("utf-8", "surrogateescape")
+        if os.path.isabs(target):
+            return None, ("is a symlink to an absolute "
+                          "path outside the committed tree")
+        cur = os.path.normpath(os.path.join(
+            os.path.dirname(cur), target))
+        if cur == ".." or cur.startswith("../"):
+            return None, ("is a symlink escaping the "
+                          "committed tree")
+        if cur not in tree:
+            return None, ("is a symlink to a path that is "
+                          "not in the committed tree")
+    return check_blobs.blob_bytes(repo, tree[cur]), None
+
+
+def _extract(repo, tree, modes, root, paths):
     """Extract PATHS' tip blobs under ROOT at their repo
-    paths. Returns the first path that cannot be
-    extracted (over the size limit), else None."""
+    paths, dereferencing committed symlinks to their
+    in-repo targets (see _blob_data). Returns
+    (path, reason) for the first path that cannot be
+    extracted, else None."""
     for path in paths:
         if path not in tree:
             continue
-        data = check_blobs.blob_bytes(repo, tree[path])
+        data, problem = _blob_data(repo, tree, modes, path)
+        if problem:
+            return path, problem
         if data is None:
-            return path
+            return path, "is over the extraction limit"
         dest = os.path.join(root, path)
         os.makedirs(os.path.dirname(dest) or root,
                     exist_ok=True)
@@ -345,12 +410,16 @@ def _run(cmd, cwd):
 _VIOLATION_RX = re.compile(
     r"^(.+?):(\d+):(\d+): error: code should be "
     r"clang-formatted")
+# Block style (BasedOnStyle: at a line start) and flow
+# style ({BasedOnStyle: InheritParentConfig, …}) alike:
+# both are valid YAML the engine honours, so both must
+# trip the escape check below.
 _INHERIT_RX = re.compile(
-    r"(?m)^\s*BasedOnStyle\s*:\s*['\"]?InheritParentConfig"
-    r"['\"]?\s*(?:#.*)?$")
+    r"(?m)(?:^\s*|[{,]\s*)['\"]?BasedOnStyle['\"]?\s*:\s*"
+    r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
 
 
-def _inherit_escape(repo, tree, cfg):
+def _inherit_escape(repo, tree, modes, cfg):
     """The config in CFG's InheritParentConfig chain whose
     parent would be searched for ABOVE the repo root, or
     None when the chain stays inside the committed tree
@@ -361,7 +430,7 @@ def _inherit_escape(repo, tree, cfg):
     none exists. Named here instead."""
     cur = cfg
     while True:
-        data = check_blobs.blob_bytes(repo, tree[cur])
+        data, _problem = _blob_data(repo, tree, modes, cur)
         if data is None or not _INHERIT_RX.search(
                 data.decode("utf-8", "replace")):
             return None
@@ -384,8 +453,8 @@ def _inherit_escape(repo, tree, cfg):
         cur = parent
 
 
-def _clang_format_tier(repo, tree, sources, agent, pins,
-                       range_expr, gap_accepted):
+def _clang_format_tier(repo, tree, modes, sources, agent,
+                       pins, range_expr, gap_accepted):
     """0 pass / advisory-only, 1 findings or failed run."""
     if not sources:
         print("clang-format: no C/C++ sources in range")
@@ -436,7 +505,7 @@ def _clang_format_tier(repo, tree, sources, agent, pins,
               "repo-kit checks --off clang-format.")
         return 1
     for cfg in sorted(covered):
-        esc = _inherit_escape(repo, tree, cfg)
+        esc = _inherit_escape(repo, tree, modes, cfg)
         if esc:
             print(f"clang-format: {_display(esc)} declares "
                   "BasedOnStyle: InheritParentConfig, but "
@@ -474,12 +543,12 @@ def _clang_format_tier(repo, tree, sources, agent, pins,
         else:
             want += [p for p in sorted(tree)
                      if os.path.basename(p) == FORMAT_IGNORE]
-        bad = _extract(repo, tree, root, want)
+        bad = _extract(repo, tree, modes, root, want)
         if bad:
-            print(f"clang-format: {_display(bad)} is over "
-                  "the extraction limit and cannot be "
-                  "checked — this tier FAILED TO RUN: that "
-                  "is not a finding and it is not a pass.")
+            print(f"clang-format: {_display(bad[0])} "
+                  f"{bad[1]} and cannot be checked — this "
+                  "tier FAILED TO RUN: that is not a "
+                  "finding and it is not a pass.")
             return 1
         for cfg in sorted(covered):
             cmd = [exe, "--dry-run", "--Werror",
@@ -582,7 +651,8 @@ def _gersemi_definitions(config_text):
     return paths
 
 
-def _gersemi_tier(repo, tree, cmake, agent, pins, range_expr):
+def _gersemi_tier(repo, tree, modes, cmake, agent, pins,
+                  range_expr):
     """Advisory: always returns 0."""
     if not cmake:
         return 0
@@ -645,11 +715,13 @@ def _gersemi_tier(repo, tree, cmake, agent, pins, range_expr):
         for cfg in groups:
             if cfg:
                 want.append(cfg)
-                data = check_blobs.blob_bytes(repo, tree[cfg])
+                data, problem = _blob_data(
+                    repo, tree, modes, cfg)
                 if data is None:
                     incomplete.append(
-                        f"{_display(cfg)} is over the "
-                        "extraction limit")
+                        f"{_display(cfg)} "
+                        + (problem or "is over the "
+                           "extraction limit"))
                     continue
                 # Definitions resolve relative to the
                 # config's directory (verified against
@@ -667,11 +739,11 @@ def _gersemi_tier(repo, tree, cmake, agent, pins, range_expr):
                             f"definitions file "
                             f"{_display(target)}, which is "
                             "not in the tip tree")
-        bad = _extract(repo, tree, root, want)
+        bad = _extract(repo, tree, modes, root, want)
         if bad:
             print(f"gersemi: SKIPPED (advisory, incomplete) "
-                  f"— {_display(bad)} is over the extraction "
-                  "limit; CMake formatting was not checked")
+                  f"— {_display(bad[0])} {bad[1]}; CMake "
+                  "formatting was not checked")
             return 0
         empty_cfg = os.path.join(tmp, "empty.gersemirc")
         with open(empty_cfg, "w", encoding="utf-8") as fh:
@@ -790,6 +862,15 @@ def _sanitize_db(entries):
                     del entry[key]
                     continue
                 argv = list(entry[key])
+            # Normalize the joined -Xclang=<arg> spelling
+            # to the two-token form, so the plugin match
+            # below sees every spelling (-Xclang=-load
+            # -Xclang=/path/lib.so loads a plugin exactly
+            # like the separated form).
+            argv = [tok for arg in argv for tok in (
+                ("-Xclang", arg[len("-Xclang="):])
+                if arg.startswith("-Xclang=")
+                and len(arg) > len("-Xclang=") else (arg,))]
             kept, skip = [], 0
             for i, arg in enumerate(argv):
                 if skip:
@@ -800,20 +881,29 @@ def _sanitize_db(entries):
                     # the engine (see docstring).
                     continue
                 if arg.startswith(_PLUGIN_FLAGS):
+                    if arg in _PLUGIN_FLAGS \
+                            and i + 1 < len(argv) \
+                            and not argv[i + 1].startswith(
+                                "-"):
+                        skip = 1  # the plugin path
                     continue
                 if arg == "-Xclang" and i + 1 < len(argv) \
-                        and argv[i + 1] in (
+                        and argv[i + 1].split("=", 1)[0] in (
                             "-load", "-add-plugin", "-plugin"):
                     # -Xclang -load, and the plugin path
                     # that follows it (bare, or behind its
-                    # own -Xclang) — all of it goes.
+                    # own -Xclang) — all of it goes. The
+                    # -load=/path spelling carries its path
+                    # joined, so nothing follows to skip.
                     skip = 1
-                    rest = argv[i + 2:]
-                    if rest[:1] == ["-Xclang"] \
-                            and len(rest) > 1:
-                        skip = 3
-                    elif rest and not rest[0].startswith("-"):
-                        skip = 2
+                    if "=" not in argv[i + 1]:
+                        rest = argv[i + 2:]
+                        if rest[:1] == ["-Xclang"] \
+                                and len(rest) > 1:
+                            skip = 3
+                        elif rest and not rest[0].startswith(
+                                "-"):
+                            skip = 2
                     continue
                 kept.append(arg)
             if key == "command":
@@ -825,7 +915,8 @@ def _sanitize_db(entries):
     return out
 
 
-def _clang_tidy_tier(repo, tree, sources, pins, range_expr):
+def _clang_tidy_tier(repo, tree, modes, sources, pins,
+                     range_expr):
     """Advisory: always returns 0."""
     if not sources:
         return 0
@@ -864,12 +955,14 @@ def _clang_tidy_tier(repo, tree, sources, pins, range_expr):
     findings, notes, incomplete = [], [], False
     with tempfile.TemporaryDirectory(
             prefix="repokit-clang-tidy-") as tmp:
-        cfg_data = check_blobs.blob_bytes(
-            repo, tree[".clang-tidy"])
+        cfg_data, problem = _blob_data(
+            repo, tree, modes, ".clang-tidy")
         if cfg_data is None:
             print("clang-tidy: SKIPPED (advisory) — the "
-                  "committed .clang-tidy is over the "
-                  "extraction limit; nothing was analysed")
+                  "committed .clang-tidy "
+                  + (problem or "is over the extraction "
+                     "limit")
+                  + "; nothing was analysed")
             return 0
         cfg_path = os.path.join(tmp, ".clang-tidy")
         with open(cfg_path, "wb") as fh:
@@ -986,7 +1079,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     repo = os.path.abspath(args.repo)
     try:
-        tree, sources, cmake = _pick(repo, args.range)
+        tree, modes, sources, cmake = _pick(
+            repo, args.range)
     except check_blobs.RangeFailure as exc:
         print(f"clang-format: {exc} — failing closed",
               file=sys.stderr)
@@ -999,11 +1093,13 @@ def main(argv=None):
         print(len(covered))
         return 0
     pins = _pins()
-    rc = _clang_format_tier(repo, tree, sources, agent,
-                            pins, args.range,
+    rc = _clang_format_tier(repo, tree, modes, sources,
+                            agent, pins, args.range,
                             args.gap_accepted)
-    _gersemi_tier(repo, tree, cmake, agent, pins, args.range)
-    _clang_tidy_tier(repo, tree, sources, pins, args.range)
+    _gersemi_tier(repo, tree, modes, cmake, agent, pins,
+                  args.range)
+    _clang_tidy_tier(repo, tree, modes, sources, pins,
+                     args.range)
     return rc
 
 

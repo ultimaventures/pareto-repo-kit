@@ -8299,6 +8299,98 @@ print("CPP-PARITY-OK")
 PYEOF
   expect_rc 0 "cpp: canonical/pip/provisioning parity holds" $?
   expect_grep "cpp: parity unit ran" "$OUT" "CPP-PARITY-OK"
+  # CodeRabbit round 2 units: joined -Xclang= plugin
+  # spellings strip like the separated form; flow-style
+  # InheritParentConfig trips the escape check; a
+  # committed symlink extracts as its in-repo target's
+  # content (config included) and an escaping/looping
+  # link is a named failure; tool lookup returns an
+  # absolute path even for a relative PATH entry.
+  python3 - "$SRC" "$WORK" >"$OUT" 2>&1 <<'PYEOF'
+import os, pathlib, subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/tools")
+import clang_format_check as cf
+db = [
+    {"arguments": ["c++", "-Xclang=-load",
+                   "-Xclang=/path/lib.so", "-c", "x.cpp"]},
+    {"command": "c++ -Xclang -load -Xclang /path/lib.so"
+                " -c x.cpp"},
+    {"arguments": ["c++", "-Xclang", "-load=/path/lib.so",
+                   "-Xclang=-add-plugin", "-Xclang=plug",
+                   "-fplugin=/p.so", "--plugin", "/q.so",
+                   "-c", "x.cpp"]},
+    {"arguments": ["c++", "-Xclang=-internal-isystem",
+                   "-Xclang=/usr/include", "-c", "x.cpp"]},
+]
+out = cf._sanitize_db(db)
+assert "/path/lib.so" not in str(out), out
+assert "plug" not in str(out), out
+assert "/p.so" not in str(out) and "/q.so" not in str(out), out
+assert out[3]["arguments"] == [
+    "c++", "-Xclang", "-internal-isystem",
+    "-Xclang", "/usr/include", "-c", "x.cpp"], out
+assert cf._INHERIT_RX.search(
+    "{BasedOnStyle: InheritParentConfig}")
+assert cf._INHERIT_RX.search(
+    "{ BasedOnStyle: 'InheritParentConfig',"
+    " IndentWidth: 4 }")
+assert cf._INHERIT_RX.search(
+    "BasedOnStyle: InheritParentConfig\n")
+assert not cf._INHERIT_RX.search("BasedOnStyle: LLVM")
+assert not cf._INHERIT_RX.search(
+    "{BasedOnStyle: InheritParentConfigX}")
+work = pathlib.Path(sys.argv[2]) / "cpp-symlink-unit"
+repo = work / "repo"
+(repo / "src").mkdir(parents=True)
+(repo / "include").mkdir()
+def git(*a):
+    subprocess.run(["git", "-C", str(repo)] + list(a),
+                   check=True, capture_output=True)
+git("init", "-q", "-b", "main")
+git("config", "user.email", "t@t")
+git("config", "user.name", "t")
+(repo / "include/api.h").write_text("int  x;\n")
+os.symlink("../include/api.h", repo / "src/api.h")
+(repo / "shared.yaml").write_text("BasedOnStyle: LLVM\n")
+os.symlink("shared.yaml", repo / ".clang-format")
+os.symlink("../../outside.h", repo / "src/escape.h")
+os.symlink("loop2.h", repo / "src/loop1.h")
+os.symlink("loop1.h", repo / "src/loop2.h")
+git("add", "-A")
+git("commit", "-qm", "symlinks")
+tree, modes, _s, _c = cf._pick(str(repo), "HEAD")
+assert modes["src/api.h"] == "120000", modes
+dest = work / "out"
+dest.mkdir()
+bad = cf._extract(str(repo), tree, modes, str(dest),
+                  ["src/api.h", ".clang-format"])
+assert bad is None, bad
+assert (dest / "src/api.h").read_text() == "int  x;\n"
+assert (dest / ".clang-format").read_text() == \
+    "BasedOnStyle: LLVM\n"
+bad = cf._extract(str(repo), tree, modes, str(dest),
+                  ["src/escape.h"])
+assert bad and "escaping" in bad[1], bad
+bad = cf._extract(str(repo), tree, modes, str(dest),
+                  ["src/loop1.h"])
+assert bad and "loop" in bad[1], bad
+stub = work / "bin"
+stub.mkdir()
+exe = stub / "clang-format"
+exe.write_text("#!/bin/sh\n")
+exe.chmod(0o755)
+cwd = os.getcwd()
+os.chdir(work)
+try:
+    os.environ["PATH"] = "bin"
+    found = cf._resolve_tool("clang-format")
+finally:
+    os.chdir(cwd)
+assert found and os.path.isabs(found), found
+print("CPP-UNIT2-OK")
+PYEOF
+  expect_rc 0 "cpp: joined-plugin/flow-inherit/symlink/relative-PATH units hold" $?
+  expect_grep "cpp: round-2 unit ran" "$OUT" "CPP-UNIT2-OK"
   python3 "$T/install/repo-kit" install-tools --dry-run >"$OUT" 2>&1
   expect_rc 0 "cpp: install-tools --dry-run exits 0" $?
   expect_grep "cpp: the dry-run plan names clang-format at its pin" "$OUT" "clang-format 23.1.8"
@@ -8466,12 +8558,47 @@ assert u._diagram_nodes(
     "  c -. note .-> d\n  e == thick ==> f\n") \
     == set("abcdef")
 for bad in ("owner=", "owner= sprint=", "sprint=",
-            "wont-fix", "won't fix", "fix later"):
+            "wont-fix", "won't fix", "fix later",
+            "wont-fix:", "wont-fix \u2014",
+            "wont-fix: \u2014", "wont-fix -"):
     assert not u._gap_owned(bad), bad
 for good in ("owner=dan", "sprint=next",
              "wont-fix \u2014 by design",
              "won't fix: legacy path"):
     assert u._gap_owned(good), good
+# Round 2: an unclosed mermaid fence over tens of
+# thousands of newlines and a long bracket-less diagram
+# identifier both stay linear; an unknown kind inside
+# the node table is reported, not dropped, while an
+# unrelated table's rows stay out.
+t0 = time.monotonic()
+assert u._MERMAID_RX.findall(
+    "```mermaid\n" + "\n" * 32000) == []
+assert time.monotonic() - t0 < 2, "mermaid fence backtracks"
+assert u._MERMAID_RX.findall(
+    "```mermaid  \nflowchart TD\n```")
+t0 = time.monotonic()
+long_id = "a" * 16000
+assert u._diagram_nodes(long_id + " --> b") == {long_id, "b"}
+assert time.monotonic() - t0 < 2, "label regex backtracks"
+assert u._diagram_nodes(
+    "a[label] --> b(x) --> c{y}") == set("abc")
+table = (
+    "| ID | Kind | Label | Evidence | Remediation |"
+    " Flags |\n"
+    "|---|---|---|---|---|---|\n"
+    "| a | entry | Start | external: x | b | \u2014 |\n"
+    "| d | Error | Failed | external: x | \u2014 | \u2014 |\n"
+    "\n| Foo | Bar |\n|---|---|\n| x | y |\n")
+rows = u._node_rows(table)
+assert [r["kind"] for r in rows] == ["entry", "Error"], rows
+findings = u._check_map(
+    ".", {}, "docs/user-flow-map.md",
+    "**Decision count: happy path 1 \u25c6, worst path"
+    " 2 \u25c6**\n```mermaid\nflowchart TD\n a --> b\n```\n"
+    + table)
+assert any("unknown kind 'Error'" in f
+           for f in findings), findings
 cells = u._split_row(
     "| d | error | \"Failed\\|retry\" / \"OK\" "
     "| src/main.py :: showWelcome | retry | \u2014 |")
