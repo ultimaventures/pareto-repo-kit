@@ -68,11 +68,11 @@ _DECISION_RX = re.compile(
 # fence rules), never by a DOTALL regex: a regex closing
 # fence matches inline backticks inside a node label
 # (a["```"] would end the diagram early and hide every
-# node after it), and \s* after the fence word overlaps
-# the capture so an unclosed fence over tens of thousands
-# of newlines backtracks through every split of them.
-_FENCE_RX = re.compile(r"^( {0,3})(`{3,}|~{3,})[ \t]*"
-                       r"([^`]*?)[ \t]*$")
+# node after it). The fence line itself is scanned by
+# hand too (_fence below): a regex with [ \t]* before a
+# lazy info-string capture reconsiders every split of a
+# long space run when a backtick follows it (quadratic
+# on a crafted map line).
 _GAP_RX = re.compile(r"GAP:\s*((?:\\.|[^\n|])*)")
 _GAP_OWNER_RX = re.compile(
     r"\b(?:owner|sprint)\s*=\s*"
@@ -118,6 +118,26 @@ def _clean(text):
         else f"\\x{ord(ch):02x}" for ch in text)
 
 
+def _fence(line):
+    """(fence, info) when LINE is a CommonMark fence
+    line — up to three leading spaces, three or more
+    backticks or tildes, then an info string carrying
+    no backtick — else None. A hand scan, linear in the
+    line: the marker is consumed once and the rest is
+    only stripped and searched, never re-split."""
+    i = 0
+    while i < len(line) and line[i] == " ":
+        i += 1
+    if i > 3 or i >= len(line) or line[i] not in "`~":
+        return None
+    j = i
+    while j < len(line) and line[j] == line[i]:
+        j += 1
+    if j - i < 3 or "`" in line[j:]:
+        return None
+    return line[i:j], line[j:].strip()
+
+
 def _mermaid_diagrams(text):
     """The Mermaid diagram bodies in TEXT, by line-based
     CommonMark fence parsing: an opening fence (up to
@@ -125,22 +145,28 @@ def _mermaid_diagrams(text):
     tildes, info string exactly "mermaid") is closed
     only by a line that is a fence of the same character,
     at least as long, with nothing after it but
-    whitespace. Inline backticks in a node label are
-    label text, never a closing fence. An unclosed fence
-    yields no diagram. Linear in the map's size."""
+    whitespace. Every fence is tracked, Mermaid or not:
+    a ```mermaid block quoted inside a ````markdown
+    example is literal text, not a rendered diagram, so
+    it must not satisfy the diagram check. Inline
+    backticks in a node label are label text, never a
+    closing fence. An unclosed fence yields no diagram.
+    Linear in the map's size."""
     diagrams, cur, fence = [], None, None
     for line in text.splitlines():
-        m = _FENCE_RX.match(line)
-        if cur is None:
-            if m and m.group(3) == "mermaid":
-                fence, cur = m.group(2), []
+        found = _fence(line)
+        if fence is None:
+            if found:
+                fence = found[0]
+                cur = [] if found[1] == "mermaid" else None
             continue
-        if m and not m.group(3) \
-                and m.group(2)[0] == fence[0] \
-                and len(m.group(2)) >= len(fence):
-            diagrams.append("\n".join(cur))
+        if found and not found[1] \
+                and found[0][0] == fence[0] \
+                and len(found[0]) >= len(fence):
+            if cur is not None:
+                diagrams.append("\n".join(cur))
             cur, fence = None, None
-        else:
+        elif cur is not None:
             cur.append(line)
     return diagrams
 
@@ -320,6 +346,23 @@ def _node_rows(text):
     return rows
 
 
+def _gap_annotations(rows):
+    """The tails of the GAP: annotations in ROWS (the
+    text after each "GAP:"). Only node data counts —
+    the remediation cell, or the evidence cell when the
+    gap is why there is no anchor. Scanning the whole
+    map text treats the standard's own explanatory rule
+    ("A `GAP:` requires an owner/sprint …", which a
+    filled-in map legitimately retains) as an unowned
+    annotation, so such a map could never report fresh."""
+    tails = []
+    for row in rows:
+        for cell in (row["remediation"], row["evidence"]):
+            tails += [m.group(1)
+                      for m in _GAP_RX.finditer(cell)]
+    return tails
+
+
 def _check_map(repo, blobs, path, text):
     """Advisory finding strings for one map (empty = fresh
     by every deterministic check this module owns)."""
@@ -354,12 +397,12 @@ def _check_map(repo, blobs, path, text):
                 f"phase diagram {i} has ~{len(nodes)} nodes "
                 f"(cap ~{PHASE_NODE_CAP}) — split it by "
                 "journey phase")
-    for m in _GAP_RX.finditer(text):
-        if not _gap_owned(m.group(1)):
+    rows = _node_rows(text)
+    for tail in _gap_annotations(rows):
+        if not _gap_owned(tail):
             findings.append(
                 "GAP without owner/sprint or wont-fix: "
-                f"GAP: {_clean(m.group(1).strip())[:80]}")
-    rows = _node_rows(text)
+                f"GAP: {_clean(tail.strip())[:80]}")
     if not rows:
         findings.append(
             "no node table rows found (want | ID | Kind | "
@@ -489,7 +532,7 @@ def advisory_lines(repo, tip):
                         f"complete ({exc})"]
         if not findings:
             rows = _node_rows(text)
-            gaps = len(_GAP_RX.findall(text))
+            gaps = len(_gap_annotations(rows))
             lines.append(
                 f"user-flow-map: {path} fresh by the "
                 f"advisory checks ({len(rows)} nodes, "

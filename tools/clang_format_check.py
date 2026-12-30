@@ -430,12 +430,50 @@ def _run(cmd, cwd):
 _VIOLATION_RX = re.compile(
     r"^(.+?):(\d+):(\d+): error: code should be "
     r"clang-formatted")
+
+
+def _parse_diagnostics(err):
+    """(findings, errors) from clang-format stderr.
+
+    A violation is a header line
+    (path:line:col: error: code should be
+    clang-formatted) followed by an echo of the
+    offending source line. The echo is source text, not
+    a diagnostic: a changed line containing ": error:"
+    (say inside a string literal) must not be classified
+    as an analyzer failure — that misreport hides every
+    violation location behind a FAILED TO RUN. So the
+    line after a violation header is skipped as the
+    excerpt (unless it is itself a violation header),
+    and only other ": error:" / "Error " lines are
+    genuine config/engine errors, the path:line:col:
+    error: config form included."""
+    findings, errors = [], []
+    excerpt_next = False
+    for line in err.splitlines():
+        m = _VIOLATION_RX.match(line)
+        if m:
+            findings.append((m.group(1), int(m.group(2)),
+                             int(m.group(3))))
+            excerpt_next = True
+            continue
+        if excerpt_next:
+            excerpt_next = False
+            continue
+        if ": error:" in line or line.startswith("Error "):
+            errors.append(line.strip())
+    return findings, errors
 # Block style (BasedOnStyle: at a line start) and flow
 # style ({BasedOnStyle: InheritParentConfig, …}) alike:
 # both are valid YAML the engine honours, so both must
-# trip the escape check below.
+# trip the escape check below. The line-start whitespace
+# is [ \t]*, never \s*: comment stripping turns a run of
+# comment lines into a run of newlines, and ^\s* rescans
+# the remaining newlines at every line start (quadratic
+# on a heavily commented config). A flow key split onto
+# its own line still matches the line-start alternative.
 _INHERIT_RX = re.compile(
-    r"(?m)(?:^\s*|[{,]\s*)['\"]?BasedOnStyle['\"]?\s*:\s*"
+    r"(?m)(?:^[ \t]*|[{,][ \t]*)['\"]?BasedOnStyle['\"]?\s*:\s*"
     r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
 
 
@@ -652,15 +690,9 @@ def _clang_format_tier(repo, tree, modes, sources, agent,
                     + " ".join(err.split())[:300])
                 continue
             before = len(findings)
-            for line in err.splitlines():
-                m = _VIOLATION_RX.match(line)
-                if m:
-                    findings.append((m.group(1),
-                                     int(m.group(2)),
-                                     int(m.group(3))))
-                elif ": error:" in line or \
-                        line.startswith("Error "):
-                    errors.append(line.strip())
+            found, failed = _parse_diagnostics(err)
+            findings += found
+            errors += failed
             if rc != 0 and len(findings) == before:
                 # A nonzero exit that produced no parseable
                 # violation is a failed run, never a clean

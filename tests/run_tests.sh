@@ -8307,7 +8307,7 @@ PYEOF
   # link is a named failure; tool lookup returns an
   # absolute path even for a relative PATH entry.
   python3 - "$SRC" "$WORK" >"$OUT" 2>&1 <<'PYEOF'
-import os, pathlib, subprocess, sys
+import contextlib, io, os, pathlib, subprocess, sys, time
 sys.path.insert(0, sys.argv[1] + "/tools")
 import clang_format_check as cf
 db = [
@@ -8353,6 +8353,38 @@ assert cf._declares_inherit(
 assert cf._declares_inherit(
     'Custom: "# not a comment"\n'
     "BasedOnStyle: InheritParentConfig\n")
+# Round 4: comment stripping leaves a run of newlines;
+# the inherit scan stays linear over it, and still sees
+# an active inherit after the comments.
+t0 = time.monotonic()
+assert not cf._declares_inherit(
+    "# ordinary explanation\n" * 32000
+    + "BasedOnStyle: LLVM\n")
+assert cf._declares_inherit(
+    "# ordinary explanation\n" * 32000
+    + "BasedOnStyle: InheritParentConfig\n")
+assert time.monotonic() - t0 < 2, "inherit scan backtracks"
+# Round 4: the source excerpt echoed after a violation
+# header is not an analyzer error, even when the line
+# itself contains ": error:"; genuine config/engine
+# errors (path:line:col: error: form included) still are.
+found, failed = cf._parse_diagnostics(
+    "src/x.cpp:3:5: error: code should be "
+    "clang-formatted [-Wclang-format-violations]\n"
+    '  log(": error: bad");\n'
+    "     ^~~~\n"
+    "src/y.cpp:7:1: error: code should be "
+    "clang-formatted\n"
+    "int  y;\n")
+assert found == [("src/x.cpp", 3, 5),
+                 ("src/y.cpp", 7, 1)], found
+assert failed == [], failed
+found, failed = cf._parse_diagnostics(
+    ".clang-format:1:1: error: unknown key 'Bogus'\n")
+assert found == [] and len(failed) == 1, (found, failed)
+found, failed = cf._parse_diagnostics(
+    "Error reading .clang-format: invalid argument\n")
+assert found == [] and len(failed) == 1, (found, failed)
 work = pathlib.Path(sys.argv[2]) / "cpp-symlink-unit"
 repo = work / "repo"
 (repo / "src").mkdir(parents=True)
@@ -8397,15 +8429,31 @@ assert bad and "loop" in bad[1], bad
 # follows the link.
 assert cf._symlinked(modes, [".clang-format"]) == \
     ".clang-format"
-assert cf._clang_format_tier(
+# Round 4: assert the symlink-specific message, not
+# just the exit code — empty pins / missing tools /
+# a missing compilation database produce the same
+# codes with the guards bypassed, so the code alone
+# proves nothing about the guard.
+def tier(call):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = call()
+    return rc, buf.getvalue()
+rc, out = tier(lambda: cf._clang_format_tier(
     str(repo), tree, modes, ["src/api.h"], True, {},
-    "HEAD", False) == 1
-assert cf._gersemi_tier(
+    "HEAD", False))
+assert rc == 1 and ".clang-format is a committed " \
+    "symlink" in out, (rc, out)
+rc, out = tier(lambda: cf._gersemi_tier(
     str(repo), tree, modes, ["CMakeLists.txt"], True,
-    {}, "HEAD") == 0
-assert cf._clang_tidy_tier(
+    {}, "HEAD"))
+assert rc == 0 and ".gersemirc is a committed " \
+    "symlink" in out, (rc, out)
+rc, out = tier(lambda: cf._clang_tidy_tier(
     str(repo), tree, modes, ["src/api.h"], True, {},
-    "HEAD") == 0
+    "HEAD"))
+assert rc == 0 and ".clang-tidy is a committed " \
+    "symlink" in out, (rc, out)
 stub = work / "bin"
 stub.mkdir()
 exe = stub / "clang-format"
@@ -8684,6 +8732,47 @@ lines = u.advisory_lines(".", "HEAD")
 assert any("advisory check skipped" in line
            and "blob could not be read" in line
            for line in lines), lines
+# Round 4: a mermaid block quoted inside a non-Mermaid
+# fence is literal example text, not a diagram; a real
+# diagram after the example still counts. A fence line
+# of marker + long space run + backtick stays linear.
+assert u._mermaid_diagrams(
+    "````markdown\n```mermaid\nflowchart TD\n"
+    "a --> b\n```\n````\n") == []
+after = u._mermaid_diagrams(
+    "````markdown\n```mermaid\nflowchart TD\n"
+    "a --> b\n```\n````\n"
+    "```mermaid\nflowchart TD\nc --> d\n```\n")
+assert len(after) == 1 and "c --> d" in after[0], after
+t0 = time.monotonic()
+assert u._mermaid_diagrams(
+    "```" + " " * 64000 + "`\n") == []
+assert time.monotonic() - t0 < 2, "fence scan backtracks"
+# Round 4: explanatory GAP mentions in prose are not
+# annotations; only node-row GAPs are validated (and
+# counted), so a map retaining the standard's rule
+# text can still report fresh.
+gap_map = (
+    "**Decision count: happy path 1 \u25c6, worst path"
+    " 2 \u25c6**\n```mermaid\nflowchart TD\n a --> b\n```\n"
+    "A `GAP:` requires an owner/sprint "
+    "(`GAP: owner=<name>`) or wont-fix.\n"
+    "| ID | Kind | Label | Evidence | Remediation |"
+    " Flags |\n|---|---|---|---|---|---|\n"
+    "| d | error | \"Failed\" | external: x |"
+    " GAP: owner=dan sprint=next | \u2014 |\n")
+findings = u._check_map(".", {}, "docs/user-flow-map.md",
+                        gap_map)
+assert not any("GAP without" in f for f in findings), \
+    findings
+assert len(u._gap_annotations(
+    u._node_rows(gap_map))) == 1
+unowned = gap_map.replace("owner=dan sprint=next",
+                          "fix later")
+findings = u._check_map(".", {}, "docs/user-flow-map.md",
+                        unowned)
+assert any("GAP without owner/sprint" in f
+           for f in findings), findings
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?
