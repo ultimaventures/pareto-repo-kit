@@ -69,6 +69,10 @@ agent cannot exempt its own sources from the check that
 judges it with an unclassified nested ignore file. A
 config declaring BasedOnStyle: InheritParentConfig
 inherits from the nearest committed ancestor config —
+the directory form InheritParentConfig=<directory> is
+rejected by name wherever it appears in the chain,
+since its target is never resolved against the
+committed tree —
 every format config in the tip tree is extracted so the
 chain resolves inside the extraction — and a chain that
 reaches above the repo root is a named FAILED TO RUN:
@@ -475,6 +479,16 @@ def _parse_diagnostics(err):
 _INHERIT_RX = re.compile(
     r"(?m)(?:^[ \t]*|[{,][ \t]*)['\"]?BasedOnStyle['\"]?\s*:\s*"
     r"['\"]?InheritParentConfig['\"]?(?=[\s,}\]#]|$)")
+# The directory form (InheritParentConfig=<directory>,
+# accepted by clang-format 23) redirects inheritance to
+# a named directory the walk-up below never reads, so
+# it is rejected wherever it appears in the chain —
+# absolute, ../, and in-repo targets alike (allowing a
+# committed in-repo target would need resolution
+# against the declaring config's directory).
+_INHERIT_DIR_RX = re.compile(
+    r"(?m)(?:^[ \t]*|[{,][ \t]*)['\"]?BasedOnStyle['\"]?\s*:\s*"
+    r"['\"]?InheritParentConfig=")
 
 
 def _strip_yaml_comments(text):
@@ -517,6 +531,14 @@ def _strip_yaml_comments(text):
     return "".join(out)
 
 
+def _declares_inherit_dir(text):
+    """True when TEXT actively declares the directory
+    form BasedOnStyle: InheritParentConfig=<directory>
+    (block or flow style, comments excluded)."""
+    return bool(_INHERIT_DIR_RX.search(
+        _strip_yaml_comments(text)))
+
+
 def _declares_inherit(text):
     """True when TEXT actively declares BasedOnStyle:
     InheritParentConfig (block or flow style, comments
@@ -526,10 +548,12 @@ def _declares_inherit(text):
 
 
 def _inherit_escape(repo, tree, modes, cfg):
-    """The config in CFG's InheritParentConfig chain whose
-    parent would be searched for ABOVE the repo root, or
-    None when the chain stays inside the committed tree
-    (or CFG does not inherit at all). The engine resolves
+    """(config, directory_form) for the config in CFG's
+    InheritParentConfig chain whose parent would be
+    searched for ABOVE the repo root — or which declares
+    the directory form, rejected outright — or None when
+    the chain stays inside the committed tree (or CFG
+    does not inherit at all). The engine resolves
     inheritance by walking up from the extracted config,
     so an escaping chain would read an uncommitted config
     above the extraction root — or fail obscurely when
@@ -537,12 +561,16 @@ def _inherit_escape(repo, tree, modes, cfg):
     cur = cfg
     while True:
         data, _problem = _blob_data(repo, tree, modes, cur)
-        if data is None or not _declares_inherit(
-                data.decode("utf-8", "replace")):
+        if data is None:
+            return None
+        text = data.decode("utf-8", "replace")
+        if _declares_inherit_dir(text):
+            return cur, True
+        if not _declares_inherit(text):
             return None
         cur_dir = os.path.dirname(cur)
         if not cur_dir:
-            return cur
+            return cur, False
         parent = None
         d = os.path.dirname(cur_dir)
         while True:
@@ -555,7 +583,7 @@ def _inherit_escape(repo, tree, modes, cfg):
                 break
             d = os.path.dirname(d)
         if not parent:
-            return cur
+            return cur, False
         cur = parent
 
 
@@ -632,17 +660,40 @@ def _clang_format_tier(repo, tree, modes, sources, agent,
     for cfg in sorted(covered):
         esc = _inherit_escape(repo, tree, modes, cfg)
         if esc:
-            print(f"clang-format: {_display(esc)} declares "
-                  "BasedOnStyle: InheritParentConfig, but "
-                  "no committed ancestor config exists "
-                  "above it in this repo — the parent "
-                  "style would be searched for outside "
-                  "the committed tree, so this tier "
-                  "FAILED TO RUN: that is not a finding "
-                  "and it is not a pass. Fix: commit the "
-                  "parent config in the repo, or give "
-                  f"{_display(esc)} a concrete BasedOnStyle "
-                  "(inline the settings it inherits).")
+            esc_cfg, esc_dir = esc
+            if esc_dir:
+                print(f"clang-format: {_display(esc_cfg)} "
+                      "declares BasedOnStyle: "
+                      "InheritParentConfig=<directory>, "
+                      "and a directory redirect is not "
+                      "allowed: its target is never "
+                      "resolved against the committed "
+                      "tree, so the verdict could depend "
+                      "on a file other checkouts do not "
+                      "have — this tier FAILED TO RUN: "
+                      "that is not a finding and it is "
+                      "not a pass. Fix: give "
+                      f"{_display(esc_cfg)} a concrete "
+                      "BasedOnStyle (inline the settings "
+                      "it inherits), or bare "
+                      "InheritParentConfig with the "
+                      "parent config committed above it "
+                      "in the repo.")
+            else:
+                print(f"clang-format: {_display(esc_cfg)} "
+                      "declares BasedOnStyle: "
+                      "InheritParentConfig, but no "
+                      "committed ancestor config exists "
+                      "above it in this repo — the "
+                      "parent style would be searched "
+                      "for outside the committed tree, "
+                      "so this tier FAILED TO RUN: that "
+                      "is not a finding and it is not a "
+                      "pass. Fix: commit the parent "
+                      "config in the repo, or give "
+                      f"{_display(esc_cfg)} a concrete "
+                      "BasedOnStyle (inline the settings "
+                      "it inherits).")
             return 1
     findings, errors = [], []
     with tempfile.TemporaryDirectory(

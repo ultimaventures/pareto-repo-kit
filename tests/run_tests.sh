@@ -8364,6 +8364,22 @@ assert cf._declares_inherit(
     "# ordinary explanation\n" * 32000
     + "BasedOnStyle: InheritParentConfig\n")
 assert time.monotonic() - t0 < 2, "inherit scan backtracks"
+# Round 5: the directory form InheritParentConfig=<dir>
+# is detected (absolute, ../, and in-repo alike) so the
+# chain check can reject it by name; a commented example
+# is documentation, and the bare form is unaffected.
+for _dir_form in (
+        "BasedOnStyle: InheritParentConfig=/etc/style\n",
+        "BasedOnStyle: InheritParentConfig=../shared\n",
+        "BasedOnStyle: InheritParentConfig=styles/base\n",
+        "{BasedOnStyle: InheritParentConfig=/x}"):
+    assert cf._declares_inherit_dir(_dir_form), _dir_form
+    assert not cf._declares_inherit(_dir_form), _dir_form
+assert not cf._declares_inherit_dir(
+    "# BasedOnStyle: InheritParentConfig=/x\n"
+    "BasedOnStyle: LLVM\n")
+assert not cf._declares_inherit_dir(
+    "BasedOnStyle: InheritParentConfig\n")
 # Round 4: the source excerpt echoed after a violation
 # header is not an analyzer error, even when the line
 # itself contains ": error:"; genuine config/engine
@@ -8773,6 +8789,39 @@ findings = u._check_map(".", {}, "docs/user-flow-map.md",
                         unowned)
 assert any("GAP without owner/sprint" in f
            for f in findings), findings
+# Round 5: a GAP annotation carrying an escaped pipe
+# keeps its owner (cells split first, literal pipes are
+# annotation text); a node table inside a fenced example
+# is not a node table; backticks are allowed in a tilde
+# fence's info string (only backtick fences forbid
+# them); the decision header's whitespace matches are
+# disjoint, so a long space run stays linear.
+pipe_gap = gap_map.replace(
+    "GAP: owner=dan sprint=next",
+    "GAP: blocked by Save \\| Close; owner=dan")
+findings = u._check_map(".", {}, "docs/user-flow-map.md",
+                        pipe_gap)
+assert not any("GAP without" in f for f in findings), \
+    findings
+assert u._node_rows(
+    "````markdown\n"
+    "| ID | Kind | Label | Evidence | Remediation |"
+    " Flags |\n|---|---|---|---|---|---|\n"
+    "| a | entry | Start | external: x | b | \u2014 |\n"
+    "````\n") == []
+assert len(u._node_rows(
+    "````markdown\n| a | entry | x | y | z | w |\n"
+    "````\n| a | entry | Start | external: x | b |"
+    " \u2014 |\n")) == 1
+assert u._mermaid_diagrams(
+    "~~~markdown `example`\n```mermaid\n"
+    "flowchart TD\na --> b\n```\n~~~\n") == []
+assert u._fence("```markdown `x`") is None
+t0 = time.monotonic()
+assert not u._DECISION_RX.search(
+    "Decision count: happy 1" + " " * 40000 + "x")
+assert time.monotonic() - t0 < 2, \
+    "decision header whitespace backtracks"
 print("FLOWMAP-UNIT-OK")
 PYEOF
   expect_rc 0 "v070: flow-map header/node/GAP/pipe units hold" $?

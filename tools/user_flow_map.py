@@ -62,7 +62,7 @@ ANCHOR_FILE_CAP = 1024 * 1024
 # after it; this form cannot leave its line.
 _DECISION_RX = re.compile(
     r"(?im)^[ \t]*\*{0,2}decision count:[ \t]*"
-    r"happy(?: path)?[ \t]+(\d+)[ \t]*◆?[ \t]*,[ \t]*"
+    r"happy(?: path)?[ \t]+(\d+)[ \t]*(?:◆[ \t]*)?,[ \t]*"
     r"worst(?: path)?[ \t]+(\d+)")
 # Mermaid fences are parsed line by line (CommonMark
 # fence rules), never by a DOTALL regex: a regex closing
@@ -73,7 +73,6 @@ _DECISION_RX = re.compile(
 # lazy info-string capture reconsiders every split of a
 # long space run when a backtick follows it (quadratic
 # on a crafted map line).
-_GAP_RX = re.compile(r"GAP:\s*((?:\\.|[^\n|])*)")
 _GAP_OWNER_RX = re.compile(
     r"\b(?:owner|sprint)\s*=\s*"
     r"(?!(?:owner|sprint)=)[^\s,;|]+", re.IGNORECASE)
@@ -122,7 +121,9 @@ def _fence(line):
     """(fence, info) when LINE is a CommonMark fence
     line — up to three leading spaces, three or more
     backticks or tildes, then an info string carrying
-    no backtick — else None. A hand scan, linear in the
+    no backtick (backtick fences only; CommonMark
+    permits backticks in a tilde fence's info string) —
+    else None. A hand scan, linear in the
     line: the marker is consumed once and the rest is
     only stripped and searched, never re-split."""
     i = 0
@@ -133,7 +134,7 @@ def _fence(line):
     j = i
     while j < len(line) and line[j] == line[i]:
         j += 1
-    if j - i < 3 or "`" in line[j:]:
+    if j - i < 3 or (line[i] == "`" and "`" in line[j:]):
         return None
     return line[i:j], line[j:].strip()
 
@@ -322,8 +323,25 @@ def _node_rows(text):
     instead of crashing."""
     rows = []
     in_node_table = False
-    for line in text.splitlines():
-        line = line.strip()
+    fence = None
+    for raw in text.splitlines():
+        # Fenced content is literal example text, not a
+        # rendered table: a node table quoted inside a
+        # Markdown example must not satisfy the check.
+        # Same fence rules as _mermaid_diagrams.
+        found = _fence(raw)
+        if fence is None:
+            if found:
+                fence = found[0]
+                in_node_table = False
+                continue
+        else:
+            if found and not found[1] \
+                    and found[0][0] == fence[0] \
+                    and len(found[0]) >= len(fence):
+                fence = None
+            continue
+        line = raw.strip()
         if not line.startswith("|"):
             in_node_table = False
             continue
@@ -358,8 +376,12 @@ def _gap_annotations(rows):
     tails = []
     for row in rows:
         for cell in (row["remediation"], row["evidence"]):
-            tails += [m.group(1)
-                      for m in _GAP_RX.finditer(cell)]
+            # Cells are already split on unescaped pipes,
+            # so a literal pipe inside a cell (from an
+            # escaped \| in the source) is annotation
+            # text, not a delimiter: split on the marker
+            # itself, never on pipes.
+            tails += cell.split("GAP:")[1:]
     return tails
 
 
