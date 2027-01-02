@@ -233,10 +233,9 @@ def _unquote_git_path(raw):
     return path
 
 
-def _range_changes(repo, range_expr):
-    """(tip, tree, {path: [(start, end)]}): the range tip,
-    its tree, and each changed file's ADDED line intervals
-    in TIP coordinates, from a -U0 diff of the range. Raises
+def _range_diff_args(repo, range_expr):
+    """(tip, diff_args): the range tip and the git-diff
+    arguments that diff the range against its base. Raises
     RangeFailure when the range cannot be read.
 
     The diff base depends on the range's shape: an A..B
@@ -279,6 +278,15 @@ def _range_changes(repo, range_expr):
         cmd_args = [effective]
     else:
         cmd_args = [empty_tree(repo), tip]
+    return tip, cmd_args
+
+
+def _range_changes(repo, range_expr):
+    """(tip, tree, {path: [(start, end)]}): the range tip,
+    its tree, and each changed file's ADDED line intervals
+    in TIP coordinates, from a -U0 diff of the range. Raises
+    RangeFailure when the range cannot be read."""
+    tip, cmd_args = _range_diff_args(repo, range_expr)
     try:
         diff = subprocess.run(
             ["git", "-C", repo, "diff", "-U0", "--no-color"]
@@ -310,6 +318,43 @@ def _range_changes(repo, range_expr):
     added = {path: ivals for path, ivals in added.items()
              if path in tree}
     return tip, tree, added
+
+
+def _range_changed_paths(repo, range_expr):
+    """(tip, tree, [paths]): the range's changed paths that
+    still exist at the tip, sorted. Raises RangeFailure
+    when the range cannot be read.
+
+    This is the enumeration for checks that grade a changed
+    file WHOLE (clang-format): the added-line intervals
+    above miss a deletion-only edit (no added lines), a pure
+    rename (no hunks at all), and a file carrying a -diff /
+    binary attribute (git suppresses its text diff), so a
+    check keyed on intervals silently skips exactly the
+    files an attribute or a rename can hide. --name-only is
+    independent of text-diff attributes; --no-renames makes
+    a rename an add of the new path (the deleted old path
+    falls out against the tip tree, as does every deletion);
+    --no-ext-diff/--no-textconv keep external drivers out of
+    the enumeration entirely."""
+    tip, cmd_args = _range_diff_args(repo, range_expr)
+    try:
+        diff = subprocess.run(
+            ["git", "-C", repo, "diff", "--name-only", "-z",
+             "--no-renames", "--no-ext-diff", "--no-textconv",
+             "--no-color"] + cmd_args,
+            capture_output=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        raise check_blobs.RangeFailure(
+            "git diff timed out after 300s")
+    if diff.returncode != 0:
+        raise check_blobs.RangeFailure(
+            "git diff failed: " + diff.stderr.decode(
+                "utf-8", "replace").strip()[:300])
+    tree = _ls_tree(repo, tip)
+    paths = [raw.decode("utf-8", "surrogateescape")
+             for raw in diff.stdout.split(b"\x00") if raw]
+    return tip, tree, sorted({p for p in paths if p in tree})
 
 
 def _pick_changed_code_files(repo, range_expr):
