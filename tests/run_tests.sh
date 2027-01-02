@@ -866,13 +866,12 @@ env = gate_common.parse_enforced_env(open('$FAKET/hooks/enforced.env').read())
 print(env.get('REPOKIT_CHECK_PROFILE', ''))")
   if [ "$pyval" = "security" ]; then ok "fixpass: python parser strips matching quotes (Q1)"; else bad "fixpass: python parser strips matching quotes (Q1) (got '$pyval')"; fi
 
-  # Item 6: a partial line at the coverage-gap deadline is NOT
-  # an answer. Pty harness: feed 'y' with no newline, deadline 2s.
+  # No deadline personal mode: partial line waits, then
+  # newline completes the answer.
   python3 - "$T" <<'PYEOF' >"$OUT" 2>&1
 import os, pty, subprocess, sys, termios, time
 child = ("import sys; sys.path.insert(0, %r)\n"
          "import coverage_gap\n"
-         "coverage_gap.TIMEOUT_SECONDS = 2\n"
          "print('RESULT', coverage_gap.coverage_gap_ok('s', 'r'), flush=True)\n"
          % (os.path.join(sys.argv[1], "tools"),))
 master, slave = pty.openpty()
@@ -892,6 +891,8 @@ p = subprocess.Popen([sys.executable, "-c", child], stdin=slave,
                      stdout=slave, stderr=slave, preexec_fn=preexec)
 os.close(slave)
 os.write(master, b"y")
+time.sleep(0.5)
+os.write(master, b"\n")
 out = b""; deadline = time.time() + 15
 while time.time() < deadline:
     try:
@@ -902,9 +903,9 @@ while time.time() < deadline:
     out += chunk
     if b"RESULT" in out: break
 p.kill()
-print("PARTIAL_NO" if b"RESULT False" in out else "PARTIAL_YES")
+print("PARTIAL_YES" if b"RESULT True" in out else "PARTIAL_NO")
 PYEOF
-  expect_grep "fixpass: partial line at the deadline counts as no (item 6)" "$OUT" "PARTIAL_NO"
+  expect_grep "fixpass: partial line waits for newline, no deadline" "$OUT" "PARTIAL_YES"
 
   # Item 7: truncated-body accounting — the refusal tallies as
   # truncated and does NOT burn a scan slot.
@@ -6472,7 +6473,7 @@ TYP47EOF
 # neither the suite's fakebin nor ~/.local/bin leaks in).
 # Extra answers are fed past the ones a case is about so the
 # PRE-fix code (which keeps asking) also completes quickly
-# and fails on assertions, never on a 60s prompt timeout.
+# and fails on assertions, never on a prompt wait.
 #
 # make_minpath DIR — hermetic minimal PATH for "engine
 # missing" cases: symlinks to every /usr/bin and /bin entry
@@ -6827,10 +6828,8 @@ y
   expect_grep "v061: the shellcheck tier prints the re-ask" "$OUT" "answer y or n"
   expect_no_grep "v061: no decline line for shellcheck after the re-ask" "$OUT" "was not confirmed"
 
-  # (h) Memo replay keeps the explicit flag: a TIMEOUT
-  # decline memoized in range one must not abort the whole
-  # push when replayed in range two; an EXPLICIT decline
-  # replayed still does. Unit-driven with a fake tty (a pty) so the timeout is immediate.
+  # (h) Memo replay keeps explicit flag: EOF decline
+  # memoized must not abort whole push on replay.
   python3 - "$T" "$WORK" >"$OUT" 2>&1 <<'PYEOF'
 import os, sys
 sys.path.insert(0, sys.argv[1] + "/tools")
@@ -6847,25 +6846,28 @@ def fake_tty(data=b""):
     if data:
         os.write(master, data)
     return os.fdopen(slave, "r+b", buffering=0)
-# Timeout decline: no answer within the deadline.
+# EOF decline: terminal closes with no answer.
 for f in (state, abort):
     if os.path.exists(f):
         os.unlink(f)
-cg.TIMEOUT_SECONDS = 0.2
-cg._tty = lambda: fake_tty()
+def eof_tty():
+    import pty
+    master, slave = pty.openpty()
+    os.close(master)
+    return os.fdopen(slave, "r+b", buffering=0)
+cg._tty = eof_tty
 assert cg.coverage_gap_ok("gap T", "remedy", "gitleaks") \
     is False
-assert not os.path.exists(abort), "timeout marked abort"
-# Replay of the timeout memo: still no abort.
+assert not os.path.exists(abort), "EOF marked abort"
+# Replay of the EOF memo: still no abort.
 assert cg.coverage_gap_ok("gap T", "remedy", "gitleaks") \
     is False
 assert not os.path.exists(abort), \
-    "timeout memo replay upgraded to explicit decline"
+    "EOF memo replay upgraded to explicit decline"
 # Explicit decline: marks abort, and its replay does too.
 for f in (state, abort):
     if os.path.exists(f):
         os.unlink(f)
-cg.TIMEOUT_SECONDS = 5
 cg._tty = lambda: fake_tty(b"n\n")
 assert cg.coverage_gap_ok("gap E", "remedy", "gitleaks") \
     is False
@@ -7985,6 +7987,15 @@ CTEOF
   expect_rc_exact 1 "cpp: root InheritParentConfig fails the tier" $?
   expect_grep "cpp: the escaping inherit chain is named" "$OUT" "InheritParentConfig, but no committed ancestor config"
   expect_grep "cpp: the escaping inherit chain is FAILED TO RUN" "$OUT" "FAILED TO RUN"
+  # Plain-scalar quote before inherit: tier-level, both modes.
+  printf 'CommentPragmas: a " b\nBasedOnStyle: InheritParentConfig\n' > "$RINHROOT/.clang-format"
+  git -C "$RINHROOT" add -A; git -C "$RINHROOT" commit -qm "feat: quoted inherit"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: plain-scalar quote inherit fails personal tier" $?
+  expect_grep "cpp: plain-scalar quote inherit named personal" "$OUT" "FAILED TO RUN"
+  ( export PATH="$STUB:$PATH" REPOKIT_AGENT_MODE=1; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: plain-scalar quote inherit fails agent tier" $?
+  expect_grep "cpp: plain-scalar quote inherit named agent" "$OUT" "FAILED TO RUN"
 
   # Missing / wrong-version binary (the wrapper's gap
   # decision): personal fails closed with no terminal,
@@ -8337,6 +8348,8 @@ assert cf._declares_inherit(
 assert cf._declares_inherit(
     "BasedOnStyle: InheritParentConfig\n")
 assert not cf._declares_inherit("BasedOnStyle: LLVM")
+assert cf._declares_inherit("{BasedOnStyle: *anchor}")
+assert cf._declares_inherit("{<<: *anchor, IndentWidth: 2}")
 assert not cf._declares_inherit(
     "{BasedOnStyle: InheritParentConfigX}")
 # Round 3: a commented example is documentation, not an
@@ -8439,6 +8452,9 @@ assert cf._declares_inherit_dir(
     "  InheritParentConfig=/x\n")
 assert cf._declares_inherit(
     "\ufeffBasedOnStyle: InheritParentConfig\n")
+assert cf._declares_inherit(
+    "X: &a InheritParentConfig\nBasedOnStyle: *a\n")
+assert cf._declares_inherit("<<: *base\nBasedOnStyle: LLVM\n")
 assert cf._declares_inherit_dir(
     "\ufeffBasedOnStyle: >-\n"
     "  InheritParentConfig=/x\n")
@@ -8728,11 +8744,17 @@ assert u._diagram_nodes(
     "  c -. note .-> d\n  e == thick ==> f\n") \
     == set("abcdef")
 for bad in ("owner=", "owner= sprint=", "sprint=",
+            "owner=dan sprint=", "owner= sprint=next",
             "wont-fix", "won't fix", "fix later",
             "wont-fix:", "wont-fix \u2014",
             "wont-fix: \u2014", "wont-fix -"):
     assert not u._gap_owned(bad), bad
+assert u._node_rows("| **ID** | `Kind` |\n|---|---|\n"
+                    "| a | entry |\n")
+assert not u._node_rows("| Name | Status |\n|---|---|\n"
+                        "| x | entry |\n")
 for good in ("owner=dan", "sprint=next",
+             "owner=dan sprint=next",
              "wont-fix \u2014 by design",
              "won't fix: legacy path"):
     assert u._gap_owned(good), good
@@ -8762,6 +8784,11 @@ table = (
     "\n| Foo | Bar |\n|---|---|\n| x | y |\n")
 rows = u._node_rows(table)
 assert [r["kind"] for r in rows] == ["entry", "Error"], rows
+# Unrelated headed table: known-kind status is data.
+rows = u._node_rows(
+    "| Name | Status |\n|---|---|\n| x | entry |\n"
+    "\n| a | entry | L | e | r | |\n")
+assert [r["id"] for r in rows] == ["a"], rows
 findings = u._check_map(
     ".", {}, "docs/user-flow-map.md",
     "**Decision count: happy path 1 \u25c6, worst path"

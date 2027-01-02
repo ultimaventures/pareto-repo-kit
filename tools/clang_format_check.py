@@ -950,11 +950,25 @@ def _declares_inherit_dir(text):
     return bool(_INHERIT_DIR_RX.search(_active_yaml(text)))
 
 
+_INHERIT_ALIAS_RX = re.compile(
+    r"(?im)^[ \t]*(?:BasedOnStyle[ \t]*:[ \t]*\*[A-Za-z0-9_-]+"
+    r"|<<[ \t]*:)"
+    r"|[{,][ \t]*(?:BasedOnStyle[ \t]*:[ \t]*\*[A-Za-z0-9_-]+"
+    r"|<<[ \t]*:)")
+
+
 def _declares_inherit(text):
     """True when TEXT actively declares BasedOnStyle:
     InheritParentConfig (block or flow style, comments
-    and quoted mentions excluded)."""
-    return bool(_INHERIT_RX.search(_active_yaml(text)))
+    and quoted mentions excluded). Alias/merge-key forms
+    (BasedOnStyle: *anchor, <<: *anchor) count too: the
+    anchored value is not resolved here, so fail closed
+    rather than let an alias smuggle inheritance past."""
+    # Alias form searched in raw text: skeleton masking
+    # rewrites *anchor, and a comment/quoted mention
+    # false-positive only fails closed by name.
+    return bool(_INHERIT_RX.search(_active_yaml(text))
+                or _INHERIT_ALIAS_RX.search(text))
 
 
 def _inherit_escape(repo, tree, modes, cfg):

@@ -15,8 +15,9 @@ In personal mode a gap is decided here, once:
   and the dispatcher scrubs the variable besides).
 - With a terminal, the run STOPS and asks on /dev/tty (a
   pre-push hook's stdin is git's ref-line pipe, never the
-  keyboard). The question has a 60-second timeout — no
-  answer counts as no — and a backgrounded process (not the
+  keyboard). No deadline in personal mode (owner-ruled
+  2026-12-13: nothing computes while waiting, the push
+  waits for the human) — and a backgrounded process (not the
   terminal's foreground group) counts as no-terminal: its
   read would stop the job with SIGTTIN instead of failing
   cleanly.
@@ -59,9 +60,6 @@ try:
 except ImportError:  # a copied-out helper still decides gaps
     def report_skip(check, reason):
         pass
-
-TIMEOUT_SECONDS = 60
-
 
 def _clean(text):
     """Escape every non-printable / non-ASCII character, the
@@ -195,54 +193,30 @@ def coverage_gap_ok(summary, remedy, check=None):
     try:
         tty.write(f"COVERAGE GAP — {summary} Continue "
                   "anyway? [y/N] ".encode("utf-8"))
-        # The WHOLE answer read lives under ONE deadline
-        # (v0.4.8, pass 3): the old code bounded only the
-        # select() wait for the first byte, then called
-        # readline() — a partial line (bytes, no newline)
-        # blocked the push indefinitely.
-        #
-        # The read is line-by-line within that same deadline
+        # No deadline (owner-ruled 2026-12-13): personal
+        # mode waits for the human. The read is line-by-line
         # (v0.6.1): a line that is not a recognized token is
         # NOT an answer. A stray earlier keystroke queued in
         # the tty (typeahead) can concatenate with the real
         # answer ("yy") and the old one-line read treated
         # that as a decline; now an unrecognized line prints
         # a re-ask and reading continues until a recognized
-        # token, EOF, or the deadline. Only the FINAL verdict
+        # token or EOF. Only the FINAL verdict
         # is memoized.
-        import time
-        deadline = time.monotonic() + TIMEOUT_SECONDS
         buf = bytearray()
         while answer is None:
-            # Read one line (up to \n), EOF, or the deadline.
-            deadline_expired = False
             saw_eof = False
             while b"\n" not in buf:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    deadline_expired = True
-                    break
-                ready, _, _ = select.select([tty], [], [], left)
-                if not ready:
-                    deadline_expired = True
-                    break
+                select.select([tty], [], [])
                 chunk = os.read(tty.fileno(), 1)
                 if not chunk:
                     saw_eof = True
                     break
                 buf.extend(chunk)
-            if b"\n" not in buf and (deadline_expired
-                                     or not buf):
-                # Deadline/timeout with a partial (or empty)
-                # buffer, or an empty buffer at EOF: no answer
-                # counts as no, per this module's contract
-                # (v0.4.8 fix pass, secondary review item 6: a
-                # newline-less buffer is evaluated ONLY on
-                # EOF — at the deadline it is not an answer,
-                # however complete it looks).
-                print("coverage gap: no answer within "
-                      f"{TIMEOUT_SECONDS}s — treating as no. "
-                      f"{remedy}")
+            if b"\n" not in buf and not buf:
+                # Empty buffer at EOF: no answer counts as no.
+                print("coverage gap: no answer — treating "
+                      f"as no. {remedy}")
                 _memo_save(key, False)
                 return False
             line = bytes(buf).decode("utf-8", "replace")
@@ -262,8 +236,7 @@ def coverage_gap_ok(summary, remedy, check=None):
                 # original prompt — a pre-push hook's stdout
                 # is not guaranteed to reach the person at
                 # the keyboard, and a re-ask printed there
-                # would leave them facing silence until the
-                # deadline.
+                # would leave them facing silence.
                 tty.write(("coverage gap: answer y or n — "
                            "that line was not a recognized "
                            "answer; please answer y or n. "

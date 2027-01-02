@@ -74,9 +74,6 @@ _DECISION_RX = re.compile(
 # lazy info-string capture reconsiders every split of a
 # long space run when a backtick follows it (quadratic
 # on a crafted map line).
-_GAP_OWNER_RX = re.compile(
-    r"\b(?:owner|sprint)\s*=\s*"
-    r"(?!(?:owner|sprint)=)[^\s,;|]+", re.IGNORECASE)
 # The explanation must carry a non-separator character:
 # "wont-fix:" / "wont-fix —" alone own nothing (the
 # separator is not the reason).
@@ -105,7 +102,10 @@ def _has_quoted(text):
                 break
             if j > i + 1:
                 return True
-            i = text.find(opener, j + 1)
+            # Empty pair: advance one char, not past the
+            # closer — '""Retry"' quotes Retry with the
+            # second quote as opener.
+            i = text.find(opener, i + 1)
     return False
 
 
@@ -277,9 +277,19 @@ def _gap_owned(text):
     """A GAP is owned when owner=/sprint= carries a
     non-empty value, or wont-fix carries an explanation.
     Bare "owner=", "sprint=" or "wont-fix" with nothing
-    after it owns nothing."""
-    return bool(_GAP_OWNER_RX.search(text)
-                or _GAP_WONTFIX_RX.search(text))
+    after it owns nothing. When both fields are present
+    (the template's complete form), both must be
+    non-empty: "owner=dan sprint=" is half-filled."""
+    fields = {}
+    for m in re.finditer(r"\b(owner|sprint)\s*=\s*"
+                         r"([^\s,;|]*)", text, re.IGNORECASE):
+        fields[m.group(1).lower()] = bool(
+            m.group(2) and not re.match(
+                r"(?:owner|sprint)=", m.group(2),
+                re.IGNORECASE))
+    if fields and all(fields.values()):
+        return True
+    return bool(_GAP_WONTFIX_RX.search(text))
 
 
 def _cell_text(cell):
@@ -388,17 +398,15 @@ def _node_rows(text):
     instead of crashing."""
     rows = []
     in_node_table = False
+    in_unrelated_table = False
     fence = None
-    for raw in text.splitlines():
-        # Fenced content is literal example text, not a
-        # rendered table: a node table quoted inside a
-        # Markdown example must not satisfy the check.
-        # Same fence rules as _mermaid_diagrams.
+    lines = text.splitlines()
+    for idx, raw in enumerate(lines):
         found = _fence(raw)
         if fence is None:
             if found:
                 fence = found[0]
-                in_node_table = False
+                in_node_table = in_unrelated_table = False
                 continue
         else:
             if found and not found[1] \
@@ -408,17 +416,29 @@ def _node_rows(text):
             continue
         line = raw.strip()
         if not line.startswith("|"):
-            in_node_table = False
+            in_node_table = in_unrelated_table = False
             continue
         cells = _split_row(line)
         if len(cells) < 2:
             continue
-        if cells[0].lower() == "id" and \
-                cells[1].lower() == "kind":
-            in_node_table = True
-            continue
         if all(set(c) <= set("-: ") and c for c in cells):
             continue  # separator row
+        # A row followed by a separator is a header: node
+        # table when ID|Kind, unrelated headed table
+        # otherwise — its known-kind-looking rows are data
+        # (e.g. Name|Status with status "entry"), not nodes.
+        nxt = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
+        if nxt.startswith("|"):
+            ncells = _split_row(nxt)
+            if len(ncells) >= 2 and all(
+                    set(c) <= set("-: ") and c for c in ncells):
+                hdr = [c.strip("*`_ ").lower()
+                       for c in cells[:2]]
+                in_node_table = hdr == ["id", "kind"]
+                in_unrelated_table = not in_node_table
+                continue
+        if in_unrelated_table:
+            continue
         if cells[1] not in KINDS and not in_node_table:
             continue
         cells += [""] * (6 - len(cells))
