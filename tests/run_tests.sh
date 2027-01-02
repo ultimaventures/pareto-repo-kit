@@ -887,8 +887,10 @@ def preexec():
     os.setsid()
     import fcntl
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+env = dict(os.environ); env.pop("GITHUB_ACTIONS", None)
 p = subprocess.Popen([sys.executable, "-c", child], stdin=slave,
-                     stdout=slave, stderr=slave, preexec_fn=preexec)
+                     stdout=slave, stderr=slave, preexec_fn=preexec,
+                     env=env)
 os.close(slave)
 os.write(master, b"y")
 time.sleep(0.5)
@@ -7996,6 +7998,18 @@ CTEOF
   ( export PATH="$STUB:$PATH" REPOKIT_AGENT_MODE=1; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
   expect_rc_exact 1 "cpp: plain-scalar quote inherit fails agent tier" $?
   expect_grep "cpp: plain-scalar quote inherit named agent" "$OUT" "FAILED TO RUN"
+  # Directory-form inherit: tier-level, both modes, named
+  # redirect rejection, formatting never invoked.
+  printf 'BasedOnStyle: InheritParentConfig=../shared\n' > "$RINHROOT/.clang-format"
+  git -C "$RINHROOT" add -A; git -C "$RINHROOT" commit -qm "feat: dir inherit"
+  ( export PATH="$STUB:$PATH"; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: directory inherit fails personal tier" $?
+  expect_grep "cpp: directory redirect named personal" "$OUT" "directory redirect is not allowed"
+  expect_no_grep "cpp: directory inherit not formatted personal" "$OUT" "code should be clang-formatted"
+  ( export PATH="$STUB:$PATH" REPOKIT_AGENT_MODE=1; python3 "$ENG" --repo "$RINHROOT" --range "HEAD" ) >"$OUT" 2>&1
+  expect_rc_exact 1 "cpp: directory inherit fails agent tier" $?
+  expect_grep "cpp: directory redirect named agent" "$OUT" "directory redirect is not allowed"
+  expect_no_grep "cpp: directory inherit not formatted agent" "$OUT" "code should be clang-formatted"
 
   # Missing / wrong-version binary (the wrapper's gap
   # decision): personal fails closed with no terminal,
@@ -8826,6 +8840,7 @@ assert u._mermaid_diagrams(
 assert u._has_quoted('"Failed" / "Retry"')
 assert u._has_quoted("\u201cFailed\u201d")
 assert not u._has_quoted("Failed, retry?")
+assert u._has_quoted('""Retry"')
 assert not u._has_quoted('""')
 assert not u._has_quoted("\u201c\u201d")
 t0 = time.monotonic()
