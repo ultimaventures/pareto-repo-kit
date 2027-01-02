@@ -866,8 +866,7 @@ env = gate_common.parse_enforced_env(open('$FAKET/hooks/enforced.env').read())
 print(env.get('REPOKIT_CHECK_PROFILE', ''))")
   if [ "$pyval" = "security" ]; then ok "fixpass: python parser strips matching quotes (Q1)"; else bad "fixpass: python parser strips matching quotes (Q1) (got '$pyval')"; fi
 
-  # No deadline personal mode: partial line waits, then
-  # newline completes the answer.
+  # No-deadline personal mode: partial line waits.
   python3 - "$T" <<'PYEOF' >"$OUT" 2>&1
 import os, pty, select, subprocess, sys, termios, time
 child = ("import sys; sys.path.insert(0, %r)\n"
@@ -875,11 +874,8 @@ child = ("import sys; sys.path.insert(0, %r)\n"
          "print('RESULT', coverage_gap.coverage_gap_ok('s', 'r'), flush=True)\n"
          % (os.path.join(sys.argv[1], "tools"),))
 master, slave = pty.openpty()
-# RAW mode on the slave: in canonical mode the line discipline
-# never delivers a newline-less 'y' at all, so both the broken
-# and fixed code answer no and the case cannot discriminate —
-# the exposure needs a non-canonical terminal (the review's own
-# recalibration of item 6).
+# RAW slave: canonical mode never delivers a newline-less
+# 'y', so it cannot discriminate broken from fixed code.
 _attrs = termios.tcgetattr(slave)
 _attrs[3] = _attrs[3] & ~termios.ICANON & ~termios.ECHO
 termios.tcsetattr(slave, termios.TCSANOW, _attrs)
@@ -893,25 +889,17 @@ p = subprocess.Popen([sys.executable, "-c", child], stdin=slave,
                      env=env)
 os.close(slave)
 os.write(master, b"y")
-# Bounded readiness check: no RESULT may arrive before
-# the newline — a regression accepting the partial 'y'
-# at once would otherwise still print RESULT True below
-# and pass. Prompt output before the newline is fine.
-early = b""; deadline = time.time() + 0.5
-while time.time() < deadline:
-    ready, _, _ = select.select(
-        [master], [], [], deadline - time.time())
-    if not ready: break
-    try:
-        chunk = os.read(master, 4096)
-    except OSError:
-        break
+# Bounded readiness: no RESULT before the newline.
+out = b""; end = time.time() + 0.5
+while time.time() < end and b"RESULT" not in out:
+    if not select.select([master], [], [], end - time.time())[0]: break
+    try: chunk = os.read(master, 4096)
+    except OSError: break
     if not chunk: break
-    early += chunk
-    if b"RESULT" in early: break
-pending = b"RESULT" not in early
+    out += chunk
+pending = b"RESULT" not in out
 os.write(master, b"\n")
-out = early; deadline = time.time() + 15
+deadline = time.time() + 15
 while time.time() < deadline:
     try:
         chunk = os.read(master, 4096)
@@ -921,8 +909,8 @@ while time.time() < deadline:
     out += chunk
     if b"RESULT" in out: break
 p.kill()
-print("PARTIAL_YES" if pending and b"RESULT True" in out
-      else "PARTIAL_NO")
+print("PARTIAL_YES" if pending
+      and b"RESULT True" in out else "PARTIAL_NO")
 PYEOF
   expect_grep "fixpass: partial line waits for newline, no deadline" "$OUT" "PARTIAL_YES"
 
@@ -8820,14 +8808,9 @@ rows = u._node_rows(
     "| Name | Status |\n|---|---|\n| x | entry |\n"
     "\n| a | entry | L | e | r | |\n")
 assert [r["id"] for r in rows] == ["a"], rows
-# Delimiter without outer pipes: header still recognized,
-# so an unknown kind is reported, not silently dropped;
-# an unrelated table in the same style stays excluded.
+# No-outer-pipe delimiter: unknown kind kept, unrelated out.
 rows = u._node_rows(
-    "| ID | Kind | Label | Evidence | Remediation |"
-    " Flags |\n---|---|---|---|---|---\n"
-    "| a | entry | Start | external: x | b | \u2014 |\n"
-    "| d | Error | Failed | external: x | \u2014 | \u2014 |\n"
+    "| ID | Kind |\n---|---\n| a | entry |\n| d | Error |\n"
     "\n| Name | Status |\n---|---\n| x | entry |\n")
 assert [r["kind"] for r in rows] == ["entry", "Error"], rows
 findings = u._check_map(
