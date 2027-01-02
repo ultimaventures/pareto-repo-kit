@@ -63,9 +63,10 @@ Rules:
    there is no file to grep, and the map says so.
 3. **Every `error` (and `timeout`) node has a remediation
    edge or an explicit `GAP:` marker.** A `GAP:` requires an
-   owner/sprint (`GAP: owner=<name> sprint=<id>`) or an
-   explicit won't-fix (`GAP: wont-fix — <reason>`). A bare
-   GAP is an unowned finding.
+   owner (`GAP: owner=<name>`, optionally `sprint=<id>` for
+   scheduling) or an explicit won't-fix
+   (`GAP: wont-fix — <reason>`). A bare GAP is an unowned
+   finding.
 4. **Split diagrams by journey phase, ~15 nodes each.** One
    Mermaid flowchart per phase (install, first run, main
    task, failure/recovery, …); phases connect through named

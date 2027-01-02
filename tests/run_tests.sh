@@ -8697,7 +8697,7 @@ EOF
   python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
   expect_rc 0 "v070: stale flow map still exits 0 (never blocks)" $?
   expect_grep "v070: stale anchor named" "$OUT" "anchor 'goneSymbol' no longer found in src/main.py"
-  expect_grep "v070: unowned GAP named" "$OUT" "GAP without owner/sprint or wont-fix"
+  expect_grep "v070: unowned GAP named" "$OUT" "GAP without owner or wont-fix"
   expect_grep "v070: unremediated timeout named" "$OUT" "timeout node e has no remediation edge and no GAP"
   expect_grep "v070: unflagged manual remedy named" "$OUT" "not flagged manual-remedy"
   expect_grep "v070: unquoted error copy named" "$OUT" "error node d does not quote its exact headline/button copy"
@@ -8757,7 +8757,7 @@ assert u._diagram_nodes(
     "flowchart TD\n  a -- label --> b\n"
     "  c -. note .-> d\n  e == thick ==> f\n") \
     == set("abcdef")
-for bad in ("owner=", "owner= sprint=", "sprint=",
+for bad in ("owner=", "owner= sprint=", "sprint=", "sprint=next",
             "owner=dan sprint=", "owner= sprint=next",
             "wont-fix", "won't fix", "fix later",
             "wont-fix:", "wont-fix \u2014",
@@ -8767,7 +8767,7 @@ assert u._node_rows("| **ID** | `Kind` |\n|---|---|\n"
                     "| a | entry |\n")
 assert not u._node_rows("| Name | Status |\n|---|---|\n"
                         "| x | entry |\n")
-for good in ("owner=dan", "sprint=next",
+for good in ("owner=dan",
              "owner=dan sprint=next",
              "wont-fix \u2014 by design",
              "won't fix: legacy path"):
@@ -8887,7 +8887,7 @@ assert time.monotonic() - t0 < 2, "fence scan backtracks"
 gap_map = (
     "**Decision count: happy path 1 \u25c6, worst path"
     " 2 \u25c6**\n```mermaid\nflowchart TD\n a --> b\n```\n"
-    "A `GAP:` requires an owner/sprint "
+    "A `GAP:` requires an owner "
     "(`GAP: owner=<name>`) or wont-fix.\n"
     "| ID | Kind | Label | Evidence | Remediation |"
     " Flags |\n|---|---|---|---|---|---|\n"
@@ -8903,7 +8903,7 @@ unowned = gap_map.replace("owner=dan sprint=next",
                           "fix later")
 findings = u._check_map(".", {}, "docs/user-flow-map.md",
                         unowned)
-assert any("GAP without owner/sprint" in f
+assert any("GAP without owner" in f
            for f in findings), findings
 # Round 5: a GAP annotation carrying an escaped pipe
 # keeps its owner (cells split first, literal pipes are
@@ -9000,8 +9000,8 @@ EOF
   python3 "$SRC/tools/user_flow_map.py" --repo "$R" >"$OUT" 2>&1
   expect_rc 0 "v070: cap/bare-GAP map still exits 0 (advisory)" $?
   expect_grep "v070: chained one-line diagram counts both endpoints past the cap" "$OUT" "phase diagram 1 has ~16 nodes"
-  expect_grep "v070: empty owner= is an unowned GAP" "$OUT" "GAP without owner/sprint or wont-fix: GAP: owner="
-  expect_grep "v070: bare wont-fix is an unowned GAP" "$OUT" "GAP without owner/sprint or wont-fix: GAP: wont-fix"
+  expect_grep "v070: empty owner= is an unowned GAP" "$OUT" "GAP without owner or wont-fix: GAP: owner="
+  expect_grep "v070: bare wont-fix is an unowned GAP" "$OUT" "GAP without owner or wont-fix: GAP: wont-fix"
   expect_no_grep "v070: escaped pipe keeps the evidence column aligned" "$OUT" "evidence"
   cat > "$R/docs/user-flow-map.md" <<'EOF'
 # Map
@@ -9024,7 +9024,7 @@ EOF
     expect_grep "v070: template defines kind $kind" "$SRC/templates/user-flow-map.md" "\`$kind\`"
   done
   expect_grep "v070: template requires decision-count header" "$SRC/templates/user-flow-map.md" "Decision count: happy path"
-  expect_grep "v070: template requires GAP owner/sprint or wont-fix" "$SRC/templates/user-flow-map.md" "GAP: owner="
+  expect_grep "v070: template requires GAP owner or wont-fix" "$SRC/templates/user-flow-map.md" "GAP: owner="
   expect_grep "v070: template caps phase diagrams" "$SRC/templates/user-flow-map.md" "~15 nodes"
   expect_grep "v070: template names docs vs dev-resources homes" "$SRC/templates/user-flow-map.md" "dev-resources/user-flow-map.md"
 

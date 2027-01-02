@@ -21,7 +21,8 @@ a script can check —
   `external:` evidence is explicitly unprovable and passes;
 - every error/timeout node has a remediation edge (a
   non-empty Remediation/next cell) or a GAP: marker, and
-  every GAP: names an owner/sprint or an explicit wont-fix;
+  every GAP: names an owner (sprint optional) or an
+  explicit wont-fix;
 - question/error nodes quote their exact headline/button
   copy;
 - a remediation that sends the person off by hand (Settings,
@@ -274,12 +275,12 @@ def _diagram_nodes(diagram):
 
 
 def _gap_owned(text):
-    """A GAP is owned when owner=/sprint= carries a
-    non-empty value, or wont-fix carries an explanation.
-    Bare "owner=", "sprint=" or "wont-fix" with nothing
-    after it owns nothing. When both fields are present
-    (the template's complete form), both must be
-    non-empty: "owner=dan sprint=" is half-filled."""
+    """A GAP is owned when owner= carries a non-empty
+    value (owner is the load-bearing field; sprint= is
+    optional scheduling, but non-empty when present), or
+    wont-fix carries an explanation. Bare "owner=",
+    "sprint=" alone, "owner=dan sprint=" half-filled, or
+    "wont-fix" with nothing after it owns nothing."""
     fields = {}
     for m in re.finditer(r"\b(owner|sprint)\s*=\s*"
                          r"([^\s,;|]*)", text, re.IGNORECASE):
@@ -287,7 +288,7 @@ def _gap_owned(text):
             m.group(2) and not re.match(
                 r"(?:owner|sprint)=", m.group(2),
                 re.IGNORECASE))
-    if fields and all(fields.values()):
+    if fields.get("owner") and all(fields.values()):
         return True
     return bool(_GAP_WONTFIX_RX.search(text))
 
@@ -455,7 +456,7 @@ def _gap_annotations(rows):
     the remediation cell, or the evidence cell when the
     gap is why there is no anchor. Scanning the whole
     map text treats the standard's own explanatory rule
-    ("A `GAP:` requires an owner/sprint …", which a
+    ("A `GAP:` requires an owner …", which a
     filled-in map legitimately retains) as an unowned
     annotation, so such a map could never report fresh."""
     tails = []
@@ -508,7 +509,7 @@ def _check_map(repo, blobs, path, text):
     for tail in _gap_annotations(rows):
         if not _gap_owned(tail):
             findings.append(
-                "GAP without owner/sprint or wont-fix: "
+                "GAP without owner or wont-fix: "
                 f"GAP: {_clean(tail.strip())[:80]}")
     if not rows:
         findings.append(
