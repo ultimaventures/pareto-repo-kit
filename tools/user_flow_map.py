@@ -385,6 +385,14 @@ def _split_row(line):
             for c in cells]
 
 
+def _is_separator(cells):
+    """True when CELLS form a Markdown table delimiter
+    row (each cell only dashes/colons/spaces, at least
+    two cells), with or without outer pipes."""
+    return len(cells) >= 2 and all(
+        set(c) <= set("-: ") and c for c in cells)
+
+
 def _node_rows(text):
     """Node-table rows. A table is the node table when its
     header is the standard's (ID | Kind | …); rows inside
@@ -416,23 +424,26 @@ def _node_rows(text):
                 fence = None
             continue
         line = raw.strip()
+        # Delimiter rows may omit the outer pipes
+        # ("---|---|…"); they neither start nor end a
+        # table, so they must not reset the header state
+        # the lookahead below just set.
+        if "|" in line and _is_separator(_split_row(line)):
+            continue
         if not line.startswith("|"):
             in_node_table = in_unrelated_table = False
             continue
         cells = _split_row(line)
         if len(cells) < 2:
             continue
-        if all(set(c) <= set("-: ") and c for c in cells):
-            continue  # separator row
         # A row followed by a separator is a header: node
         # table when ID|Kind, unrelated headed table
         # otherwise — its known-kind-looking rows are data
         # (e.g. Name|Status with status "entry"), not nodes.
         nxt = lines[idx + 1].strip() if idx + 1 < len(lines) else ""
-        if nxt.startswith("|"):
+        if "|" in nxt:
             ncells = _split_row(nxt)
-            if len(ncells) >= 2 and all(
-                    set(c) <= set("-: ") and c for c in ncells):
+            if _is_separator(ncells):
                 hdr = [c.strip("*`_ ").lower()
                        for c in cells[:2]]
                 in_node_table = hdr == ["id", "kind"]
